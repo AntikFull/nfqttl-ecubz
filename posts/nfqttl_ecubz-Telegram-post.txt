@@ -1,4 +1,4 @@
-**📡 NFQTTL Stealth Header & TTL Fix v8.3**
+**[cell_tower] NFQTTL Stealth Header & TTL Fix v8.3**
 
 Модуль для обхода ограничений сотового оператора на раздачу мобильного интернета по Wi-Fi, USB и Bluetooth.
 
@@ -12,6 +12,6 @@
 
 **Требования:** Magisk / KernelSU / APatch и поддержка `iptables`/`NFQUEUE` в ядре.
 
-⚠ Эффективность зависит от оператора, тарифа и прошивки. Модуль не отменяет условия тарифа и может конфликтовать с другими решениями, использующими NFQUEUE.
+[warning] Эффективность зависит от оператора, тарифа и прошивки. Модуль не отменяет условия тарифа и может конфликтовать с другими решениями, использующими NFQUEUE.
 
-💻 [Исходный код](https://github.com/AntikFull/root_moduls/tree/main/nfqttl-ecubz) · 💬 [Поддержка](https://t.me/module_ecubz)
+[code] [Исходный код](https://github.com/AntikFull/root_moduls/tree/main/nfqttl-ecubz) · [chat] [Поддержка](https://t.me/module_ecubz)
