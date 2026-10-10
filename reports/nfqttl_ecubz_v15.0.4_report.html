@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Nfqttl eCubz v15.0.4 (1504) — Отчёт релиза и ADB-веrifикации</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.5; color: #24292e; background-color: #f6f8fa; margin: 0; padding: 20px; }
+        .container { max-width: 880px; margin: 0 auto; background: #ffffff; border: 1px solid #e1e4e8; border-radius: 8px; padding: 28px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+        h1 { color: #0366d6; border-bottom: 2px solid #eaecef; padding-bottom: 12px; margin-top: 0; font-size: 24px; }
+        h2 { color: #24292e; border-bottom: 1px solid #eaecef; padding-bottom: 8px; margin-top: 24px; font-size: 18px; }
+        .meta-box { background: #f1f8ff; border-left: 4px solid #0366d6; padding: 12px 16px; border-radius: 4px; margin-bottom: 20px; font-size: 14px; }
+        .success-box { background: #dcffe4; border-left: 4px solid #28a745; padding: 12px 16px; border-radius: 4px; margin: 16px 0; font-size: 13.5px; }
+        .info-box { background: #eef9fd; border-left: 4px solid #17a2b8; padding: 12px 16px; border-radius: 4px; margin: 16px 0; font-size: 13.5px; }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px; }
+        th, td { border: 1px solid #dfe2e5; padding: 8px 12px; text-align: left; }
+        th { background-color: #f6f8fa; font-weight: 600; }
+        ul { padding-left: 22px; margin: 8px 0; font-size: 14px; }
+        li { margin-bottom: 6px; }
+        code { background-color: #f3f4f4; padding: 2px 5px; border-radius: 4px; font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace; font-size: 12.5px; }
+        .footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid #eaecef; font-size: 12px; color: #586069; text-align: center; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Nfqttl eCubz v15.0.4 (1504) — Релиз и Успешная ADB-веrifикация</h1>
+    
+    <div class="meta-box">
+        <strong>Модуль:</strong> Nfqttl eCubz (<code>nfqttl_ecubz</code>)<br>
+        <strong>Каноническая версия:</strong> v15.0.4 (versionCode: 1504)<br>
+        <strong>Автор:</strong> eCubz (<a href="https://t.me/eCubz">https://t.me/eCubz</a>) | <strong>Группа:</strong> <a href="https://t.me/module_ecubz">https://t.me/module_ecubz</a><br>
+        <strong>Канонический архив:</strong> <code>nfqttl_ecubz_v15.0.4_1504.zip</code> (104,457 байт)<br>
+        <strong>SHA-256:</strong> <code>d72af9d179ec5b0ea8699b3ddb1f0665125c0cdf26711f4e078cab12d0100926</code>
+    </div>
+
+    <div class="success-box">
+        <strong>ADB Live Verification: УСПЕШНО ПРОЙДЕНО на реальном устройстве</strong><br>
+        • Устройство: OnePlus PJA110 (Android 16, SDK 36, Ядро 5.15.180-android13-8-o)<br>
+        • Менеджер: KernelSU-Next (ksud)<br>
+        • Режим SELinux: Enforcing<br>
+        • Демон nfqttl v6.3: РАБОТАЕТ (PID: 17715, прослушивание netlink queue 6464)<br>
+        • Фоновый Worker: РАБОТАЕТ (PID: 18029, .watchdog.pid активен)<br>
+        • Логи синхронизированы: <code>/sdcard/eCubz/logs/nfqttl_ecubz/</code> (debug, watchdog, stdout).
+    </div>
+
+    <h2>Результаты тестирования на устройстве</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Компонент / Проверка</th>
+                <th>Результат на устройстве</th>
+                <th>Статус</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Установка через ksud</strong></td>
+                <td><code>ksud module install</code> завершился без ошибок. Успешно определен arm64-v8a бинарник. Сохранен предыдущий blocklist.</td>
+                <td>OK</td>
+            </tr>
+            <tr>
+                <td><strong>Старт службы service.sh</strong></td>
+                <td>Создан <code>.watchdog.pid</code>, служба сериализована через <code>.service.lock</code>, успешно применен sysctl <code>disable_ipv6=0</code>.</td>
+                <td>OK</td>
+            </tr>
+            <tr>
+                <td><strong>Инициализация NFQUEUE</strong></td>
+                <td>Очередь 6464 подтверждена с попытки #1. Демон <code>nfqttl -d</code> перехватывает трафик сотовых интерфейсов.</td>
+                <td>OK</td>
+            </tr>
+            <tr>
+                <td><strong>Интерактивный action.sh</strong></td>
+                <td>Корректно разделяет статус worker'а (18029) и демона (17715), подтверждает активность очереди 6464.</td>
+                <td>OK</td>
+            </tr>
+            <tr>
+                <td><strong>Диагностический debug_log.sh</strong></td>
+                <td>Сформирован полный системный снимок в <code>/sdcard/eCubz/logs/nfqttl_ecubz/nfqttl_debug.log</code> (45 КБ).</td>
+                <td>OK</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>Ключевые технические улучшения v15.0.4</h2>
+    <ul>
+        <li><strong>Раздельный Ingress:</strong> Независимый выбор режима для IPv4 и IPv6 (<code>INGRESS4_MODE</code> и <code>INGRESS6_MODE</code>).</li>
+        <li><strong>IPv6 Default Route:</strong> Опрос через <code>iproute2</code> с поддержкой IPv6-only uplink сетей.</li>
+        <li><strong>Watchdog Cooldown:</strong> 300-секундный период восстановления при исчерпании 50 попыток вместо фатального завершения.</li>
+        <li><strong>Каноническое именование:</strong> Полное соответствие стандарту проекта <code>id_version_versionCode.zip</code>.</li>
+    </ul>
+
+    <div class="footer">
+        Сформировано автоматически в рамках проекта разработки Magisk/KernelSU/APatch модулей eCubz.
+    </div>
+</div>
+</body>
+</html>

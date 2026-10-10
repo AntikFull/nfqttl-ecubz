@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Nfqttl eCubz v15.1.0 (1510) — Отчет о релизе и тестировании</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; color: #202124; background-color: #f8f9fa; margin: 0; padding: 20px; }
+        .container { max-width: 900px; margin: auto; background: #ffffff; padding: 30px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+        h1 { color: #1a73e8; border-bottom: 2px solid #e8eaed; padding-bottom: 12px; margin-top: 0; }
+        h2 { color: #202124; border-bottom: 1px solid #e8eaed; padding-bottom: 8px; margin-top: 24px; }
+        .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 0.85em; margin-right: 6px; }
+        .badge-success { background-color: #e6f4ea; color: #137333; }
+        .badge-info { background-color: #e8f0fe; color: #1a73e8; }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+        th, td { border: 1px solid #dadce0; padding: 10px 14px; text-align: left; font-size: 0.95em; }
+        th { background-color: #f1f3f4; font-weight: 600; }
+        code { background-color: #f1f3f4; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 0.9em; }
+        pre { background: #202124; color: #f8f9fa; padding: 14px; border-radius: 8px; overflow-x: auto; font-size: 0.88em; }
+        ul { padding-left: 20px; }
+        li { margin-bottom: 6px; }
+        .footer { margin-top: 30px; padding-top: 15px; border-top: 1px solid #e8eaed; font-size: 0.85em; color: #5f6368; text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Nfqttl eCubz v15.1.0 (1510) — Auto VPN Tethering Release</h1>
+        <p>
+            <span class="badge badge-success">&#x2714; Успешный релиз</span>
+            <span class="badge badge-info">&#x1F4E6; Версия: v15.1.0 (1510)</span>
+            <span class="badge badge-info">&#x1F511; Автор: eCubz (https://t.me/eCubz)</span>
+        </p>
+
+        <h2>1. Обзор новой функциональности (Всё-в-одном)</h2>
+        <p>В версию <b>v15.1.0 (1510)</b> интегрирован полнофункциональный движок <b>Auto VPN Tethering</b>, устраняющий необходимость в сторонних модулях:</p>
+        <ul>
+            <li><b>Автоматическое распознавание VPN:</b> постоянный мониторинг активных интерфейсов <code>tun0</code>, <code>wg0</code>, <code>awg0</code>, <code>vpn0</code>.</li>
+            <li><b>Интеллектуальный Policy Routing:</b> динамическое создание правил <code>ip rule (pref 3000)</code> для интерфейсов раздачи (<code>wlan2</code>, <code>rndis0</code>, <code>ap0</code>), перенаправляющих клиентский трафик в таблицу маршрутизации туннеля в обход стандартной изоляции <code>netd</code>.</li>
+            <li><b>Изолированные цепочки Forwarding & NAT:</b> создание цепочек <code>nfqttl_vpn_fwd</code> и <code>nfqttl_vpn_nat</code> с маскарадингом и адаптивным TCPMSS Clamping (<code>--clamp-mss-to-pmtu</code>).</li>
+            <li><b>DNS Leak Protection & Redirect:</b> редирект DNS-запросов клиентов точки доступа на публичный DNS (<code>1.1.1.1:53</code>) для предотвращения утечек и зависания резолвинга.</li>
+            <li><b>Бесшовный Fallback:</b> при отключении VPN трафик моментально возвращается на сотовую сеть с сохранением TTL/HL фиксации без обрыва связи.</li>
+        </ul>
+
+        <h2>2. Результаты живого тестирования на устройстве (OnePlus Android 16)</h2>
+        <table>
+            <tr>
+                <th>Параметр / Тест</th>
+                <th>Результат</th>
+                <th>Детали</th>
+            </tr>
+            <tr>
+                <td>Устройство / ОС</td>
+                <td><span class="badge badge-success">OnePlus PJA110</span></td>
+                <td>Android 16 (SDK 36), Kernel 5.15.180, KernelSU-Next</td>
+            </tr>
+            <tr>
+                <td>Установка модуля</td>
+                <td><span class="badge badge-success">&#x2714; Успешно</span></td>
+                <td>Установлен через <code>ksud module install</code></td>
+            </tr>
+            <tr>
+                <td>Policy Routing (ip rule)</td>
+                <td><span class="badge badge-success">&#x2714; 3000: iif wlan2 lookup 1036</span></td>
+                <td>Автоматически перенаправляет клиентов точки доступа в таблицу VPN</td>
+            </tr>
+            <tr>
+                <td>NAT MASQUERADE на tun0</td>
+                <td><span class="badge badge-success">&#x2714; Активен</span></td>
+                <td><code>-A nfqttl_vpn_nat -s 10.0.0.0/8 -o tun0 -j MASQUERADE</code></td>
+            </tr>
+            <tr>
+                <td>DNS Redirect в туннель</td>
+                <td><span class="badge badge-success">&#x2714; Активен</span></td>
+                <td><code>-A nfqttl_vpn_dns -i wlan2 -p udp --dport 53 -j DNAT --to 1.1.1.1:53</code></td>
+            </tr>
+            <tr>
+                <td>Action Button Status</td>
+                <td><span class="badge badge-success">&#x2714; Корректно</span></td>
+                <td><code>[+] Режим раздачи: ЧЕРЕЗ VPN (VPN: tun0 -> wlan2)</code></td>
+            </tr>
+        </table>
+
+        <h2>3. Метаданные релиза</h2>
+        <pre><code>Файл архива:  nfqttl_ecubz_v15.1.0_1510.zip
+Размер:        106.3 KB
+SHA-256:       86b72b765555fc1906bdaed67c8fc0a099ee2a56e5dbe127b148ceb97b04ae25
+Группа:        https://t.me/module_ecubz</code></pre>
+
+        <div class="footer">
+            Сгенерировано автоматически для eCubz &bull; Nfqttl eCubz
+        </div>
+    </div>
+</body>
+</html>

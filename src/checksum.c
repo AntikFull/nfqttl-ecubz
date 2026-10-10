@@ -81,6 +81,12 @@ uint16_t nfq_checksum_tcpudp_ipv6(struct ip6_hdr *ip6h, void *transport_hdr,
 	return nfq_checksum(sum, (uint16_t *)payload, len);
 }
 
+void nfq_tcp_compute_checksum_ipv4(struct tcphdr *tcph, struct iphdr *iph)
+{
+	tcph->check = 0;
+	tcph->check = nfq_checksum_tcpudp_ipv4(iph, IPPROTO_TCP);
+}
+
 /**
  * @}
  */

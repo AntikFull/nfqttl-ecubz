@@ -1,3 +1,14 @@
-AUDIT_REPORT.txt
-service.sh.bak-orig
+obj/
+*.log
+*.pid
+*.tmp
+*.bak
+.service.lock/
+.watchdog.pid
+.vpn_tether_rules
+.vpn_tether_status
+.applied_version
+.original.conf
+test_nfqttl
 *.zip
+Archive/

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>NFQTTL eCubz v8.5 — отчт синхронизации</title></head>
+<body>
+<h1>NFQTTL eCubz v8.5 — отчт синхронизации</h1>
+<p>Дата: 12.08.2026</p>
+<h2>Локальный релиз</h2>
+<ul>
+<li>Добавлен <code>module/nfqttl-ecubz_v8.5_850.zip</code>.</li>
+<li>Предыдущий <code>nfqttl-ecubz_v8.4_841.zip</code> перемещн в <code>module/Archive</code>.</li>
+<li>SHA-256 v8.5: <code>8A50186F5F768E5A9705B14E98BD698FE7319CE9A3B7DE31B9AC4F918ED10153</code>.</li>
+</ul>
+<h2>Проверки</h2>
+<ul>
+<li>Проверена структура ZIP: без абсолютных путей, обратных слешей и traversal-сегментов.</li>
+<li>Проверен синтаксис всех shell-скриптов через sh -n.</li>
+<li>Проверено отсутствие CRLF в shell-скриптах.</li>
+<li>Проверка staged diff: git diff --cached --check прошла без ошибок.</li>
+</ul>
+<h2>GitHub</h2>
+<ul>
+<li>Ветка: <code>codex/nfqttl-ecubz-v8.5</code>.</li>
+<li>Коммит: <code>e14da6e1067d3e1983fed7c3df5c47fc1b2c2dba</code>.</li>
+<li>В корне releases размещена v8.5; v8.4 перенесена в releases/Archive.</li>
+<li>Удалены устаревшие META-INF, корневой дублирующий binary и поврежднный ARMv7 binary; для ARMv7 оставлен README о временной блокировке.</li>
+</ul>
+<p>Несвязанное локальное изменение zapret2 в чистой рабочей копии не включалось в коммит.</p>
+</body>
+</html>

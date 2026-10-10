@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>NFQTTL — анализ МТС</title></head>
+<body>
+  <h1>NFQTTL eCubz — анализ раздачи МТС</h1>
+  <p><strong>Вывод:</strong> v8.3 была стабильной базой, но не перехватывала входящие TTL=1-пробы достаточно рано.</p>
+  <ul>
+    <li>В v8.3 правило с TTL=1 размещено в <code>mangle/FORWARD</code>.</li>
+    <li>Ядро обрабатывает пакет с TTL≤1 до перехода в FORWARD; поэтому правило не может остановить ICMP Time Exceeded.</li>
+    <li>В v15 обработка перенесена в <code>mangle/PREROUTING</code>, добавлен фильтр исходящих ICMP Time Exceeded и финальная нормализация TTL/Hop Limit в <code>POSTROUTING</code>.</li>
+    <li>v15 также повторно отключает tethering offload при фактическом включении раздачи, что закрывает обход netfilter через offload.</li>
+  </ul>
+  <p><strong>Рекомендация для проверки:</strong> использовать v15 как следующий кандидат и после включения раздачи прислать автоматически созданные файлы <code>/sdcard/nfqttl/nfqttl_debug.log</code> и <code>/sdcard/nfqttl/nfqttl_watchdog.log</code>. Они покажут интерфейс аплинка, активный механизм TTL/HL, состояние NFQUEUE и счётчики правил.</p>
+  <p>Гарантировать отсутствие тарификации средствами локального модуля нельзя: итоговая классификация трафика остаётся на стороне оператора.</p>
+</body>
+</html>

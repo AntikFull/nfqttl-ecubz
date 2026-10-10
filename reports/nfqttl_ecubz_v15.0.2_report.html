@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Nfqttl eCubz v15.0.2 — Отчет об обновлении</title>
+<style>
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; color: #24292e; max-width: 800px; margin: 20px auto; padding: 0 20px; }
+h1 { color: #0366d6; border-bottom: 2px solid #eaecef; padding-bottom: 8px; }
+h2 { color: #24292e; border-bottom: 1px solid #eaecef; padding-bottom: 6px; margin-top: 24px; }
+.card { background: #f6f8fa; border: 1px solid #d1d5da; border-radius: 6px; padding: 16px; margin-bottom: 16px; }
+.badge { display: inline-block; padding: 2px 8px; font-size: 12px; font-weight: 600; border-radius: 12px; }
+.badge-success { background: #28a745; color: #fff; }
+.badge-danger { background: #d73a49; color: #fff; }
+table { width: 100%; border-collapse: collapse; margin-top: 12px; margin-bottom: 16px; }
+th, td { border: 1px solid #e1e4e8; padding: 8px 12px; text-align: left; font-size: 14px; }
+th { background-color: #fafbfc; }
+code { background-color: rgba(27,31,35,0.05); padding: 2px 4px; border-radius: 3px; font-family: monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<h1>Nfqttl eCubz v15.0.2 (1502) — Релиз и аудит бинарников</h1>
+
+<div class="card">
+  <strong>Статус релиза:</strong> <span class="badge badge-success">УСПЕШНО СОБРАН И ВЕРИФИЦИРОВАН</span><br>
+  <strong>Архив релиза:</strong> <code>nfqttl_ecubz_v15.0.2_1502.zip</code><br>
+  <strong>Размер архива:</strong> 79 156 байт (18 файлов)<br>
+  <strong>Автор:</strong> eCubz (https://t.me/eCubz)<br>
+  <strong>Канал/Группа:</strong> https://t.me/module_ecubz
+</div>
+
+<h2>1. Причины падения и детекции оператором Билайн в v15.0.1</h2>
+<ul>
+  <li><b>Повреждение 32-битного ELF-бинарника (armeabi-v7a):</b> размер составлял 16 318 байт вместо 16 320 байт из-за непреднамеренной конвертации байтов CRLF в LF внутри бинарника. Линкер Android завершал процесс аварийно, очередь NFQUEUE 6464 не запускалась.</li>
+  <li><b>Отсутствие нативного TTL в ядре:</b> на ряде устройств (включая Samsung Galaxy A01) в ядре отсутствуют таргеты <code>TTL</code>/<code>HL</code>, поэтому работа без демона была невозможна.</li>
+  <li><b>Пропуск интерфейса точки доступа <code>wlan0</code>:</b> при раздаче Wi-Fi на устройствах без двойного Wi-Fi интерфейсом точки доступа выступает <code>wlan0</code>, который отсутствовал в <code>CLIENT_IFS</code>. Трафик клиентов не фильтровался блок-листом (Windows NCSI, NTP, телеметрия Microsoft).</li>
+</ul>
+
+<h2>2. Результаты полного аудита всех бинарников</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Архитектура</th>
+      <th>Размер</th>
+      <th>Контрольная сумма SHA-256</th>
+      <th>Тест ELF и запуск</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><b>arm64-v8a</b></td>
+      <td>25 336 байт</td>
+      <td><code>c3b7543ced8de567c4f97543b444848cd4b659890948e8c7f0c5b0a35d7dd37b</code></td>
+      <td><span class="badge badge-success">OK (Тест на устройстве пройден)</span></td>
+    </tr>
+    <tr>
+      <td><b>armeabi-v7a</b></td>
+      <td>16 320 байт</td>
+      <td><code>6cff1105013e8392e3f7de71a4398e809814a8cc6279aeec3149141f6666bdb8</code></td>
+      <td><span class="badge badge-success">OK (Восстановлен и протестирован)</span></td>
+    </tr>
+    <tr>
+      <td><b>x86</b></td>
+      <td>23 000 байт</td>
+      <td><code>936b48106fc44543a57fdf8873e00f7dc77e8de9ceb8c5bcebd88c3f5d7f5e2a</code></td>
+      <td><span class="badge badge-success">OK (Структура валидна)</span></td>
+    </tr>
+    <tr>
+      <td><b>x86_64</b></td>
+      <td>24 896 байт</td>
+      <td><code>fb0dc80a33c9c1afe263fc29f7a477807c3253b80a88d063ccb9bf462c853cf8</code></td>
+      <td><span class="badge badge-success">OK (Структура валидна)</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>3. Внесенные исправления в v15.0.2</h2>
+<ul>
+  <li>Восстановлен и верифицирован чистый бинарник <code>armeabi-v7a</code> (16 320 байт).</li>
+  <li>В <code>CLIENT_IFS</code> добавлен <code>wlan0</code> и маска <code>wlan+</code> для гарантированного перехвата трафика точки доступа на смартфонах Samsung и других вендоров.</li>
+  <li>Улучшен watchdog: при отсутствии нативного TTL в ядре демон непрерывно контролируется и автоматически регистрирует правила NFQUEUE при старте очереди.</li>
+  <li>В <code>customize.sh</code> добавлена проверка SHA-256 контрольной суммы бинарников при установке.</li>
+</ul>
+
+</body>
+</html>

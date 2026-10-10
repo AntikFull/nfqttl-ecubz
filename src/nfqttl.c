@@ -33,24 +33,21 @@
 #include <sys/poll.h>
 
 
-#define Version "v6.3"
-
+#define Version "v15.2.1"
 
 #include <sys/resource.h>
-
-
-#include <linux/rtnetlink.h>
-
-
+#include <signal.h>
 #include <linux/netlink.h>
 #include <libnfnetlink/libnfnetlink.h>
-
 #include <time.h>
 #include <libmnl/libmnl.h>
-#include <libnetlink/libnetlink.h>
 
+static volatile sig_atomic_t g_running = 1;
 
-
+static void sig_handler(int sig) {
+    (void)sig;
+    g_running = 0;
+}
 
 struct globalArgs_t {
     uint8_t ttl;
@@ -68,9 +65,6 @@ struct globalArgs_t {
 
     uint16_t index;
 
-    struct pollfd if_fd[1];
-    struct nlif_handle *h;
-
     int countpacket;
     int counthttp;
     int countsyn;
@@ -79,8 +73,6 @@ struct globalArgs_t {
     int splittcpsizepacket;
 
     int sock;
-
-    struct rtnl_handle_ rth;
 } globalArgs;
 static const char *optString = "t:n:l:m::s::u::dh?";
 
@@ -312,57 +304,6 @@ int splittcp(uint8_t *data, int len, uint32_t *mark, uint32_t index) {
 }
 
 
-static inline int rtm_get_table(struct rtmsg *r, struct rtattr **tb)
-{
-        __u32 table = r->rtm_table;
-
-        if (tb[RTA_TABLE])
-                table = rta_getattr_u32(tb[RTA_TABLE]);
-        return table;
-}
-static int iproute_dump_filter(struct nlmsghdr *nlh, int reqlen)
-{       
-        int err;
-        
-                err = addattr32(nlh, reqlen, RTA_TABLE, RT_TABLE_UNSPEC);
-                if (err)
-                        return err;
-                        
-        return 0;
-}
-int print_route(struct nlmsghdr *n, void *arg)
-{
-        struct rtmsg *r = NLMSG_DATA(n);
-        int len = n->nlmsg_len;
-        struct rtattr *tb[RTA_MAX+1];
-
-        if (n->nlmsg_type != RTM_NEWROUTE && n->nlmsg_type != RTM_DELROUTE) {
-                fprintf(stderr, "Not a route: %08x %08x %08x\n",
-                        n->nlmsg_len, n->nlmsg_type, n->nlmsg_flags);
-                return -1;
-        }
-
-
-        len -= NLMSG_LENGTH(sizeof(*r));
-        if (len < 0) {
-                fprintf(stderr, "BUG: wrong nlmsg len %d\n", len);
-                return -1;
-        }
-        
-        
-        parse_rtattr(tb, RTA_MAX, RTM_RTA(r), len);
-	if(r->rtm_scope == RT_SCOPE_UNIVERSE){
-		globalArgs.index = rta_getattr_u32(tb[RTA_OIF]);
-		globalArgs.ttl = globalArgs.ttlwan;
-
-	}
-        if (tb[RTA_DST] && rta_getattr_u32(tb[RTA_OIF]) == globalArgs.index && globalArgs.index) {
-                if (r->rtm_dst_len == 24) {
-			globalArgs.ttl = globalArgs.ttllan;
-		}
-	}
-        return 0;
-}
 
 void nfq_ip_set_checksum(struct iphdr *iph) {
 	iph->check = 0;
@@ -500,16 +441,15 @@ int main(int argc, char **argv)
 	struct nfq_q_handle *qh;
 	int fd;
 	int rv;
-        int bufsize = 16384*5;
-        char buf[bufsize] __attribute__ ((aligned));
-        int on = 1;
+	static char buf[65536] __attribute__ ((aligned));
+	int on = 1;
 
-        globalArgs.ttl = 64;
-        globalArgs.ttllan = 65;
-        globalArgs.ttlwan = 64;
+	globalArgs.ttl = 64;
+	globalArgs.ttllan = 65;
+	globalArgs.ttlwan = 64;
 	globalArgs.index = 0;
 
-        globalArgs.queue_num = 6464;
+	globalArgs.queue_num = 6464;
 	globalArgs.uid = 0;
 	globalArgs.sizepacket = 32768;
 
@@ -522,12 +462,13 @@ int main(int argc, char **argv)
 	globalArgs.counthttp = 12;
 	globalArgs.countpacket = 40;
 
-	globalArgs.rth.fd = -1;
-
 	int opt = 0;
 	int option_index = 0;
 	uint32_t opta;
 
+	signal(SIGINT, sig_handler);
+	signal(SIGTERM, sig_handler);
+	signal(SIGHUP, sig_handler);
 
 	while(1) {
 		opt = getopt_long( argc, argv, optString, longOpts, &option_index );
@@ -669,41 +610,45 @@ int main(int argc, char **argv)
 
 	}
 
+	if(globalArgs.daemon == 1) {
+		printf("daemonize\n");
+		daemonize();
+	}
+	if(setpriority(PRIO_PROCESS, getpid(), -20) == -1) {
+		printf("set priority notice (non-fatal)\n");
+	}
+	if(globalArgs.uid){
+		if(changeuid()){
+			fprintf(stderr, "can't change uid\n");
+			exit(1);
+		}
+	}
+
 	printf("opening library handle\n");
 	h = nfq_open();
 	if (!h) {
 		fprintf(stderr, "error during nfq_open()\n");
 		exit(1);
 	}
-        if(nfnl_rcvbufsiz(nfq_nfnlh(h), bufsize) == -1) {
-                printf("nfnl_rcvbufsize error\n");
-                exit(1);
-        }
-
+	if(nfnl_rcvbufsiz(nfq_nfnlh(h), 2097152) == -1) {
+		printf("nfnl_rcvbufsize warning: unable to set 2MB netlink buffer\n");
+	}
 
 	printf("unbinding existing nf_queue handler for AF_INET (if any)\n");
-	if (nfq_unbind_pf(h, AF_INET) < 0) {
-		fprintf(stderr, "error during nfq_unbind_pf()\n");
-		exit(1);
-	}
+	nfq_unbind_pf(h, AF_INET);
 
 	printf("unbinding existing nf_queue handler for AF_INET6 (if any)\n");
-        if (nfq_unbind_pf(h, AF_INET6) < 0) {
-	    fprintf(stderr, "error during nfq_unbind_pf()\n");
-	    exit(1);
-	}
+	nfq_unbind_pf(h, AF_INET6);
 
 	printf("binding nfnetlink_queue as nf_queue handler for AF_INET\n");
 	if (nfq_bind_pf(h, AF_INET) < 0) {
-		fprintf(stderr, "error during nfq_bind_pf()\n");
-		exit(1);
+		fprintf(stderr, "warning: nfq_bind_pf AF_INET returned status < 0\n");
 	}
 
-        printf("binding nfnetlink_queue as nf_queue handler for AF_INET6\n");
-        if (nfq_bind_pf(h, AF_INET6) < 0) {
-	    fprintf(stderr, "error during nfq_bind_pf()\n");
-	    exit(1);
-        }
+	printf("binding nfnetlink_queue as nf_queue handler for AF_INET6\n");
+	if (nfq_bind_pf(h, AF_INET6) < 0) {
+		fprintf(stderr, "warning: nfq_bind_pf AF_INET6 returned status < 0\n");
+	}
 
 	printf("binding this socket to queue '%u'\nchange ttl to '%hhu'\nSplit tcp package '%i'\n",
 		globalArgs.queue_num, globalArgs.ttlwan, globalArgs.splittcp);
@@ -724,75 +669,33 @@ int main(int argc, char **argv)
 		fprintf(stderr, "can't set packet_copy mode\n");
 		exit(1);
 	}
-	if(globalArgs.uid){
-		if(changeuid()){
-			fprintf(stderr, "can't change uid\n");
-			exit(1);
-		}
-	}
-	if(globalArgs.daemon == 1) {
-		printf("daemonize\n");
-		daemonize();
-	}
-        if(setpriority(PRIO_PROCESS, getpid(), -20) == -1)printf("set priority error\n");
-
+	nfq_set_queue_maxlen(qh, 4096);
 
 	fd = nfq_fd(h);
         
 	if(setsockopt(fd, SOL_NETLINK, NETLINK_NO_ENOBUFS, &on, sizeof(int)) == -1){
-            printf("NETLINK_NO_ENOBUFS ERROR\n");
-            exit(1);
-        }
+		printf("NETLINK_NO_ENOBUFS notice (non-fatal)\n");
+	}
 
-	globalArgs.h = nlif_open();
-	int flags = fcntl(nlif_fd(globalArgs.h), F_GETFL, 0);
-			if(flags != O_NONBLOCK)
-				fcntl(nlif_fd(globalArgs.h), F_SETFL, (flags | O_NONBLOCK));
-			nlif_query(globalArgs.h);
-        if (rtnl_open_(&globalArgs.rth, RTMGRP_IPV4_ROUTE) < 0) {
-                fprintf(stderr, "Cannot open rtnetlink\n");
-                exit(EXIT_FAILURE);
-        }
-	flags = fcntl(globalArgs.rth.fd, F_GETFL, 0);
-	if(flags != O_NONBLOCK)
-		fcntl(globalArgs.rth.fd, F_SETFL, (flags | O_NONBLOCK));
-	globalArgs.if_fd[0].fd = globalArgs.rth.fd;
-	globalArgs.if_fd[0].events = POLLIN;
-
-
-
-	printf("Waiting for packets...\n");
-	for (;;) {
+	printf("Waiting for packets (queue %u)...\n", globalArgs.queue_num);
+	while (g_running) {
 		if ((rv = recv(fd, buf, sizeof(buf), 0)) >= 0) {
-//			printf("pkt received\n");
 			int r = nfq_handle_packet(h, buf, rv);
 			if (r) printf("nfq_handle_packet %i rv %i\n", r, rv);
 			continue;
 		}
-		/* if your application is too slow to digest the packets that
-		 * are sent from kernel-space, the socket buffer that we use
-		 * to enqueue packets may fill up returning ENOBUFS. Depending
-		 * on your application, this error may be ignored. Please, see
-		 * the doxygen documentation of this library on how to improve
-		 * this situation.
-		 */
 		if (rv < 0 && errno == ENOBUFS) {
-			printf("losing packets!\n");
 			continue;
 		}
-		perror("recv failed");
+		if (rv < 0 && errno == EINTR) {
+			continue;
+		}
+		perror("recv failed or terminated");
 		break;
 	}
 
-	printf("unbinding from queue 0\n");
+	printf("unbinding from queue %u\n", globalArgs.queue_num);
 	nfq_destroy_queue(qh);
-
-#ifdef INSANE
-	/* normally, applications SHOULD NOT issue this command, since
-	 * it detaches other programs/sockets from AF_INET, too ! */
-	printf("unbinding from AF_INET\n");
-	nfq_unbind_pf(h, AF_INET);
-#endif
 
 	printf("closing library handle\n");
 	nfq_close(h);
