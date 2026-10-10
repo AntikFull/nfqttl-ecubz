@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Отчет о релизе Nfqttl eCubz v15.2.1</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0f172a; color: #e2e8f0; line-height: 1.6; padding: 24px; max-width: 860px; margin: 0 auto; }
+  h1 { color: #38bdf8; font-size: 24px; border-bottom: 2px solid #1e293b; padding-bottom: 12px; }
+  h2 { color: #60a5fa; font-size: 18px; margin-top: 24px; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; background: #0369a1; color: #f0f9ff; margin-right: 8px; }
+  .card { background: #1e293b; border-radius: 8px; padding: 16px; margin: 16px 0; border: 1px solid #334155; }
+  .item { margin-bottom: 12px; }
+  .item strong { color: #f8fafc; }
+  code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #38bdf8; font-family: Consolas, monospace; font-size: 13px; }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 8px; }
+  .meta { color: #94a3b8; font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>[fact_check] Nfqttl eCubz v15.2.1 (1521) — Релиз и исправление сбоя сети</h1>
+
+<div class="card">
+  <div class="item"><span class="badge">ВЕРСИЯ</span> <strong>v15.2.1 (versionCode 1521)</strong></div>
+  <div class="item"><span class="badge">АРХИВ</span> <code>nfqttl_ecubz_v15.2.1_1521.zip</code> (96 380 байт)</div>
+  <div class="item"><span class="badge">SHA-256</span> <code>a171f67fe8785316436367273e38e9410d3c143b0710dfa9f3871b83f07abff5</code></div>
+  <div class="meta">Дата сборки: 10 октября 2026 г. | Архитектуры: arm64-v8a, armeabi-v7a, x86, x86_64</div>
+</div>
+
+<h2>[warning] Диагностика корня проблемы из Telegram</h2>
+<div class="card">
+  <ul>
+    <li><strong>Зависание сотовой связи при переключении SIM (DSDS) и выходе из Doze:</strong> в функции <code>kill_offload()</code> скрипта <code>service.sh</code> происходил сброс системных свойств Qualcomm <code>persist.vendor.net.dpm.feature 0</code> и <code>persist.vendor.data.qti.offload.enable false</code>. Служба Qualcomm Data Port Manager (dpmd) обеспечивает RIL handover и управление сокетами модема. Отключение этого механизма приводило к намертво зависшему состоянию сотового модема, которое восстанавливалось исключительно полной перезагрузкой смартфона.</li>
+    <li><strong>Сброс сотовых пакетов из-за rp_filter:</strong> форсирование <code>net.ipv4.conf.all.rp_filter = 2</code> в <code>apply_forward_sysctl()</code> вызывало отбрасывание асимметричных сотовых пакетов Android при смене несущей сотовой вышки.</li>
+    <li><strong>Деградация Netlink-сокета из-за fork после бинда:</strong> в исходном коде демона <code>src/nfqttl.c</code> функция <code>daemonize()</code> вызывалась после <code>nfq_open()</code>. Из-за этого дескриптор в ядре ассоциировался с завершившимся процессом-родителем.</li>
+  </ul>
+</div>
+
+<h2>[tune] Выполненные исправления</h2>
+<div class="card">
+  <ul>
+    <li><strong>service.sh, customize.sh, uninstall.sh:</strong> полностью удалены опасные вызовы сброса DPM/QTI. Добавлено автоматическое восстановление свойств <code>persist.vendor.net.dpm.feature=1</code> и <code>persist.vendor.data.qti.offload.enable=true</code> при обнаружении поврежденных значений, оставшихся от предыдущих версий.</li>
+    <li><strong>src/nfqttl.c (v15.2.1):</strong> вызовы <code>daemonize()</code> и <code>changeuid()</code> перенесены строго до вызова <code>nfq_open()</code>. Демон корректно связывается с ядром по постоянному PID потомка.</li>
+    <li><strong>Компиляция NDK 28.2:</strong> скомпилированы бинарники для всех 4 платформ через NDK 28.2.13676358, обновлен <code>BINARY_SHA256.txt</code>.</li>
+    <li><strong>Самовосстановление правил очередей:</strong> выделена функция <code>populate_nfqttlq()</code>, возобновляющая правила без паразитного перезапуска демона через <code>repair_base_jumps()</code>. В watchdog добавлен счетчик устойчивости.</li>
+    <li><strong>Безопасный Ingress:</strong> перехват NFQUEUE в PREROUTING на ядрах без xt_TTL переведен под явный флаг <code>ingressfix</code>.</li>
+    <li><strong>Реструктуризация репозитория (стандарт Hermes / Local Git):</strong> все исходники перенесены внутрь каталога <code>module/nfqttl_ecubz/</code>, развернут изолированный Git-репозиторий с привязкой к <code>https://github.com/AntikFull/nfqttl-ecubz.git</code>, добавлены <code>.packexclude</code> и <code>.gitignore</code>.</li>
+  </ul>
+</div>
+
+<h2>[rule] Валидация и сборка</h2>
+<div class="card">
+  <ul>
+    <li>Сборка пакета: <code>pack_module.py nfqttl_ecubz</code> — 100% SUCCESS, 0 эмодзи, авто-архивация старой версии в <code>module/Archive/</code>.</li>
+    <li>Контроль качества: <code>check.cmd</code> — нарушений нет, стандарты стиля и типографики соблюдены.</li>
+    <li>Журнал проекта: обновлен <code>sessions_summary.md</code> (сессия №19).</li>
+  </ul>
+</div>
+</body>
+</html>
