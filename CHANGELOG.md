@@ -1,3 +1,13 @@
+# Список изменений Nfqttl eCubz v15.2.2 (1522)
+
+- **Отказоустойчивость на ядрах без IPv6 netfilter (`service.sh`):** добавлен флаг доступности `HAS_IP6TABLES`; функции `IPT6()`, `apply_vpn_tether_rules()`, `vpn_state_healthy()`, `base_ruleset_healthy()`, `repair_base_jumps()` и `requeue_tail()` больше не вызывают ложный откат или перезапуск службы при отсутствии `ip6tables`.
+- **Корректный boot-wait и динамические upstreams (`service.sh`):** в родительском запуске `service.sh` добавлено ограниченное ожидание `sys.boot_completed` (до 60 сек) перед сохранением `.original.conf`; вынесена `refresh_cell_ifs()` / `rebuild_upstream_scoped_rules()` для пересчёта `UPSTREAMS` и `CELL_IFS` при смене сети; в `watchdog()` устранено дублирование `tether_up` + `get_active_tether_ifaces`.
+- **Безопасный выбор Auto VPN DNS и отладочная трассировка (`service.sh`, `uninstall.sh`, `debug_log.sh`):** при автоопределении `net.dns1` в `apply_vpn_tether_rules()` частные адреса вне VPN-интерфейса (например, локальный адрес роутера) переключаются на `1.1.1.1`; при `DEBUG_MODE=1` введена цепочка `nfqttl_drop` с `LOG --log-prefix "NFQTTL-BLOCK: "` и `--limit 5/sec`.
+- **Исправления нативного демона (`src/nfqttl.c`):** опция `-t` / `--ttl` теперь обновляет `globalArgs.ttl`, исправлена проверка возвращаемого значения `nfnl_rcvbufsiz()`, добавлен fallback определения IPv4/IPv6 по версии заголовка при `hw_protocol == 0`, добавлен `NFQA_CFG_F_FAIL_OPEN` через `nfq_set_queue_flags()`, перенаправление stdio в `daemonize_redirect_stdio()` перенесено после инициализации очереди для сохранения стартовых ошибок в лог, устранены предупреждения компилятора (`parse_u32_arg()`, `close(sock)`). Все 4 архитектуры пересобраны NDK 28.2, обновлены `BINARY_SHA256.txt` и корневой `nfqttl`.
+- **Упаковка и диагностика (`customize.sh`, `debug_log.sh`, `.github/workflows/release.yml`):** экранированы пути `set_perm` в `customize.sh`, уточнена строка `nfqttlfwd jumps (v6)` и создание `$SD_LOG_DIR` в `debug_log.sh`, в `.github/workflows/release.yml` добавлены `META-INF`, `uninstall.sh`, `BINARY_SHA256.txt` и `update.json`.
+
+---
+
 # Список изменений Nfqttl eCubz v15.2.1 (1521)
 
 - **Устранение зависания интернета при переключении SIM-карт и выходе из сна:** исключено отключение Qualcomm Data Port Manager (`persist.vendor.net.dpm.feature 0`) и QTI offload. Демон DPM отвечает за RIL handover при смене слотов SIM1/SIM2 и Doze-режима; его принудительное отключение вызывало зависание сокета передачи данных, лечащееся только перезагрузкой. Добавлено автоматическое самовосстановление свойств в безопасные значения.

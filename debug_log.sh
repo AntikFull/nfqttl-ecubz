@@ -122,7 +122,7 @@ echo "[IPv4 Mangle POSTROUTING]"
 iptables -t mangle -L POSTROUTING -n -v 2>/dev/null
 
 echo "[IPv4 Mangle NFQTTL CHAINS]"
-for _ch in nfqttlp nfqttlo nfqttlb nfqttlc nfqttlm nfqttlq; do
+for _ch in nfqttlp nfqttlo nfqttlb nfqttlc nfqttl_drop nfqttlm nfqttlq; do
     echo "-- $_ch --"
     iptables -t mangle -L "$_ch" -n -v 2>/dev/null
 done
@@ -249,7 +249,7 @@ _v6_fwd_policy=$(ip6tables -t filter -S FORWARD 2>/dev/null | head -n 1)
 echo "IPv4 FORWARD policy: $_v4_fwd_policy"
 echo "IPv6 FORWARD policy: $_v6_fwd_policy"
 echo "nfqttlfwd jumps (v4): $(iptables -t filter -S FORWARD 2>/dev/null | grep -c -- '-j nfqttlfwd')"
-echo "nfqttlfwd jumps (v6): $(ip6tables -t filter -S FORWARD 2>/dev/null | grep -c -- '-j nfqttlfwd')"
+echo "nfqttlfwd jumps (v6): N/A (IPv4-only chain; VPN IPv6 isolation uses nfqttl_vpn6_fwd)"
 echo "nfqttlq jumps (v4): $(iptables -t mangle -S POSTROUTING 2>/dev/null | grep -c -- '-j nfqttlq')"
 echo "nfqttlq jumps (v6): $(ip6tables -t mangle -S POSTROUTING 2>/dev/null | grep -c -- '-j nfqttlq')"
 echo ""
@@ -259,6 +259,7 @@ echo " Deep Diagnostic Report Complete: $LOGFILE"
 echo "=================================================================="
 
 chmod 600 "$LOGFILE" 2>/dev/null || true
+mkdir -p "$SD_LOG_DIR" 2>/dev/null || true
 if [ -d "$SD_LOG_DIR" ]; then
     cp -f "$LOGFILE" "$SD_LOG_DIR/nfqttl_debug.log" 2>/dev/null || true
 fi

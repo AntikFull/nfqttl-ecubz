@@ -28,6 +28,13 @@ Nfqttl eCubz — модуль обработки TTL/Hop Limit и сетевых
 * **ОС Android:** Android 7.0 — Android 16 (архитектуры `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 * **Root-менеджеры:** KernelSU, KernelSU Next, APatch, Magisk (v20.4+).
 
+## v15.2.2: Compatibility, Dynamic Upstreams & Native Fixes
+
+- **Ядра без IPv6 netfilter:** добавлена проверка `HAS_IP6TABLES` в `service.sh` — отсутствие `ip6tables` больше не срывает Auto VPN Tethering и проверку целостности правил.
+- **Динамический пересчёт upstreams и оптимизация watchdog:** `refresh_cell_ifs()` обновляет `UPSTREAMS` и `CELL_IFS` при смене сети (`Wi-Fi <-> сотовая сеть`), а `watchdog()` проверяет активные клиентские интерфейсы за один вызов без двойного сканирования маршрутов.
+- **Ожидание `sys.boot_completed` и защита Auto VPN DNS:** первичное сохранение `.original.conf` ждёт готовности системы (до 60 сек), а автоподбор DNS из `net.dns1` отсеивает локальные адреса роутера, не идущие через VPN-туннель.
+- **Исправления демона `nfqttl` (C) и сборки:** исправлена передача `-t` (`globalArgs.ttl`), сохранение логов до закрытия stdio, fallback по версии IP при `hw_protocol == 0`, флаг `NFQA_CFG_F_FAIL_OPEN`; пересобраны все 4 ABI через NDK 28.2 и исправлен workflow `.github/workflows/release.yml`.
+
 ## v15.2.1: SIM Switch & Netlink Handover Fix
 
 - **Устранение зависания интернета при переключении SIM:** исключено отключение Qualcomm DPM (`persist.vendor.net.dpm.feature`) и QTI offload, восстанавливающее стабильную работу DSDS и RIL handover.

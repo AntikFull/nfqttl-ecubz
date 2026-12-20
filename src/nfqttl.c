@@ -33,7 +33,7 @@
 #include <sys/poll.h>
 
 
-#define Version "v15.2.1"
+#define Version "v15.2.2"
 
 #include <sys/resource.h>
 #include <signal.h>
@@ -41,6 +41,18 @@
 #include <libnfnetlink/libnfnetlink.h>
 #include <time.h>
 #include <libmnl/libmnl.h>
+#include <limits.h>
+
+static int parse_u32_arg(const char *s, uint32_t min_val, uint32_t max_val, uint32_t *out) {
+    if (!s || !*s || *s == '-') return 0;
+    errno = 0;
+    char *end = NULL;
+    unsigned long val = strtoul(s, &end, 0);
+    if (errno == ERANGE || end == s || *end != '\0') return 0;
+    if (val < min_val || val > max_val) return 0;
+    *out = (uint32_t)val;
+    return 1;
+}
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -162,7 +174,7 @@ int filtersplit(struct iphdr *iphdr, struct tcphdr *tcphdr, uint8_t *pointer_pay
 			countPacket[i].currenttime = time(NULL);
 		}
 
-		if(countPacket[i].addr == iphdr->daddr){
+		if((uint32_t)countPacket[i].addr == (uint32_t)iphdr->daddr){
 			if(countPacket[i].notsplit == 1){
 				if(countPacket[i].mark == 1){
 					*mark = globalArgs.mark;
@@ -172,8 +184,8 @@ int filtersplit(struct iphdr *iphdr, struct tcphdr *tcphdr, uint8_t *pointer_pay
 
 			tcphdr->syn ? countPacket[i].countsyn++ : countPacket[i].count++;
 
-			if(countPacket[i].count == 0 && countPacket[i].countsyn > globalArgs.countsyn){
-				printf("only syn fin countsyn %i count %i http %i\n",  countPacket[i].countsyn, countPacket[i].count, countPacket[i].counthttp);
+			if(countPacket[i].count == 0 && (int)countPacket[i].countsyn > globalArgs.countsyn){
+				printf("only syn fin countsyn %u count %u http %u\n", countPacket[i].countsyn, countPacket[i].count, countPacket[i].counthttp);
 				printf("addr %hhu.%hhu.%hhu.%hhu\n", (((char*)&countPacket[i].addr)[0]), (((char*)&countPacket[i].addr)[1]), (((char*)&countPacket[i].addr)[2]), *(((char*)&countPacket[i].addr)+3));
 				countPacket[i].notsplit = 1;
 				if(globalArgs.mark){
@@ -185,7 +197,7 @@ int filtersplit(struct iphdr *iphdr, struct tcphdr *tcphdr, uint8_t *pointer_pay
 
 
 			if(((countPacket[i].count - countPacket[i].counthttp) < countPacket[i].counthttp) && tcphdr->fin && countPacket[i].countsyn){
-				printf("fin countsyn %i count %i http %i\n",  countPacket[i].countsyn, countPacket[i].count, countPacket[i].counthttp);
+				printf("fin countsyn %u count %u http %u\n", countPacket[i].countsyn, countPacket[i].count, countPacket[i].counthttp);
 				printf("addr %hhu.%hhu.%hhu.%hhu\n", (((char*)&countPacket[i].addr)[0]), (((char*)&countPacket[i].addr)[1]), (((char*)&countPacket[i].addr)[2]), *(((char*)&countPacket[i].addr)+3));
 				countPacket[i].notsplit = 1;
 				if(globalArgs.mark){
@@ -195,8 +207,8 @@ int filtersplit(struct iphdr *iphdr, struct tcphdr *tcphdr, uint8_t *pointer_pay
 				return 0;
 			}
 
-			if((countPacket[i].countsyn - countPacket[i].counthttp) < 5 && countPacket[i].count < globalArgs.countpacket && countPacket[i].counthttp > globalArgs.counthttp){
-				printf("countsyn %i count %i http %i\n",  countPacket[i].countsyn, countPacket[i].count, countPacket[i].counthttp);
+			if((countPacket[i].countsyn - countPacket[i].counthttp) < 5 && (int)countPacket[i].count < globalArgs.countpacket && (int)countPacket[i].counthttp > globalArgs.counthttp){
+				printf("countsyn %u count %u http %u\n", countPacket[i].countsyn, countPacket[i].count, countPacket[i].counthttp);
 				printf("addr %hhu.%hhu.%hhu.%hhu\n", (((char*)&countPacket[i].addr)[0]), (((char*)&countPacket[i].addr)[1]), (((char*)&countPacket[i].addr)[2]), *(((char*)&countPacket[i].addr)+3));
 				countPacket[i].notsplit = 1;
 				return 0;
@@ -271,7 +283,7 @@ int splittcp(uint8_t *data, int len, uint32_t *mark, uint32_t index) {
 		return 0;
 	}
 
-	if (setsockopt(sock, SOL_SOCKET, SO_MARK, mark, sizeof(mark)) == -1) {
+	if (setsockopt(sock, SOL_SOCKET, SO_MARK, mark, sizeof(*mark)) == -1) {
 	        perror("setsockopt not success mark");
 	}
 
@@ -283,6 +295,7 @@ int splittcp(uint8_t *data, int len, uint32_t *mark, uint32_t index) {
 
 	if (sendto(sock, (char*)newdata, allhdrl+newlen, 0, (struct sockaddr*)&si, sizeof(struct sockaddr)) == -1) {
 		perror("sendto 1");
+		close(sock);
 		return 0;
 	}
 
@@ -322,6 +335,8 @@ void nfq_ip_set_checksum(struct iphdr *iph) {
 static int cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
               struct nfq_data *nfa, void *data)
 {
+	(void)nfmsg;
+	(void)data;
 	int id = 0;
 	struct nfqnl_msg_packet_hdr *ph = nfq_get_msg_packet_hdr(nfa);
 	uint8_t *newdata;
@@ -335,8 +350,14 @@ static int cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
 	}
 
 	uint8_t target_ttl = globalArgs.ttl ? globalArgs.ttl : 64;
+	uint16_t proto = ntohs(ph->hw_protocol);
+	if (proto == 0) {
+		uint8_t ip_ver = (newdata[0] >> 4);
+		if (ip_ver == 4) proto = 0x0800;
+		else if (ip_ver == 6) proto = 0x86dd;
+	}
 
-	if (ntohs(ph->hw_protocol) == 0x0800) { // IPv4
+	if (proto == 0x0800) { // IPv4
 		if (len < (int)sizeof(struct iphdr)) {
 			return nfq_set_verdict(qh, id, NF_ACCEPT, 0, NULL);
 		}
@@ -345,17 +366,17 @@ static int cb(struct nfq_q_handle *qh, struct nfgenmsg *nfmsg,
 			return nfq_set_verdict(qh, id, NF_ACCEPT, 0, NULL);
 		}
 
-		// Безусловная фиксация TTL = 64 для всех пакетов из NFQUEUE
+		// Фиксация TTL для всех пакетов из NFQUEUE
 		iphdr->ttl = target_ttl;
 		nfq_ip_set_checksum(iphdr);
 		return nfq_set_verdict(qh, id, NF_ACCEPT, len, newdata);
-	} else if (ntohs(ph->hw_protocol) == 0x86dd) { // IPv6
+	} else if (proto == 0x86dd) { // IPv6
 		if (len < (int)sizeof(struct ip6_hdr)) {
 			return nfq_set_verdict(qh, id, NF_ACCEPT, 0, NULL);
 		}
 		struct ip6_hdr *ip6hdr = (struct ip6_hdr *) newdata;
 
-		// Безусловная фиксация Hop Limit = 64 для всех пакетов IPv6
+		// Фиксация Hop Limit для всех пакетов IPv6
 		ip6hdr->ip6_hops = target_ttl;
 		return nfq_set_verdict(qh, id, NF_ACCEPT, len, newdata);
 	}
@@ -387,13 +408,9 @@ int changeuid(){
 	return 0;
 }
 
-void daemonize()
+void daemonize_fork()
 {
-
-
-	int pid;
-
-	pid = fork();
+	int pid = fork();
 	if (pid == -1)
 	{
 		perror("fork: ");
@@ -405,17 +422,25 @@ void daemonize()
 		exit(2);
 	if (chdir("/") == -1)
 		exit(2);
-	close(STDIN_FILENO);
-	close(STDOUT_FILENO);
-	close(STDERR_FILENO);
-	/* redirect fd's 0,1,2 to /dev/null */
-	open("/dev/null", O_RDWR);
-	/* stdin */
-	dup(0);
-	/* stdout */
-	dup(0);
-	/* stderror */
+}
 
+void daemonize_redirect_stdio()
+{
+	fflush(stdout);
+	fflush(stderr);
+	int devnull = open("/dev/null", O_RDWR);
+	if (devnull >= 0) {
+		dup2(devnull, STDIN_FILENO);
+		dup2(devnull, STDOUT_FILENO);
+		dup2(devnull, STDERR_FILENO);
+		if (devnull > STDERR_FILENO) {
+			close(devnull);
+		}
+	} else {
+		close(STDIN_FILENO);
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+	}
 }
 
 
@@ -476,30 +501,28 @@ int main(int argc, char **argv)
         		break;
 		switch( opt ) {
 			case 't':
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 255){
-					    globalArgs.ttlwan = opta;
+				    if(parse_u32_arg(optarg, 1, 255, &opta)){
+					    globalArgs.ttl = (uint8_t)opta;
+					    globalArgs.ttlwan = (uint8_t)opta;
 				    }else{
-					    printf("Wrong ttl value: %u\n", opta);
+					    printf("Wrong ttl value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
 			case 'n':
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 65535){
-					    globalArgs.queue_num = opta;
+				    if(parse_u32_arg(optarg, 1, 65535, &opta)){
+					    globalArgs.queue_num = (uint16_t)opta;
 				    }else{
-					    printf("Wrong queue number value: %d\n", opta);
+					    printf("Wrong queue number value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
 			case 's':
 				    if(optarg){
-					    opta = atoi(optarg);
-					    if(opta > 0 && opta <= 65535){
-						    globalArgs.splittcp = opta;
+					    if(parse_u32_arg(optarg, 1, 65535, &opta)){
+						    globalArgs.splittcp = (int)opta;
 					    }else{
-						    printf("Wrong split tcp pakage value: %d\n", opta);
+						    printf("Wrong split tcp pakage value: %s\n", optarg);
 						    display_usage(EXIT_FAILURE);
 					    }
 				    }else{
@@ -508,11 +531,10 @@ int main(int argc, char **argv)
 				    break;
 			case 'u':
 				    if(optarg) {
-					    opta = atoi(optarg);
-					    if(opta > 0 && opta <= 65535){
+					    if(parse_u32_arg(optarg, 1, 65535, &opta)){
 						    globalArgs.uid = opta;
 					    } else{
-						    printf("Wrong uid number value: %d\n", opta);
+						    printf("Wrong uid number value: %s\n", optarg);
 						    display_usage(EXIT_FAILURE);
 					    }
 				    }else{
@@ -520,31 +542,29 @@ int main(int argc, char **argv)
 				    }
     				    break;
 			case 'l':
-	            			opta = atoi(optarg);
-    		            		if(opta > 0 && opta <= 4294967295){
-            	    	            		globalArgs.sizepacket = opta;
-						printf("sizepacket %u\n", globalArgs.sizepacket);
-                            		} else{
-                                		printf("Wrong size value: %d\n", opta);
-                                		display_usage(EXIT_FAILURE);
-            	                	}
-					break;
+				    if(parse_u32_arg(optarg, 1, 4294967295u, &opta)){
+					    globalArgs.sizepacket = opta;
+					    printf("sizepacket %u\n", globalArgs.sizepacket);
+				    } else{
+					    printf("Wrong size value: %s\n", optarg);
+					    display_usage(EXIT_FAILURE);
+				    }
+				    break;
 
 			case 'm':
 				if(optarg){
-		            		opta = atoi(optarg);
-    			                if(opta > 0 && opta <= 4294967295){
-            		    	            	globalArgs.mark = opta;
+					if(parse_u32_arg(optarg, 1, 4294967295u, &opta)){
+						globalArgs.mark = opta;
 						printf("mark 0x%x\n", globalArgs.mark);
-                            		} else{
-                                		printf("Wrong mark value: %d\n", opta);
-                                		display_usage(EXIT_FAILURE);
+					} else{
+						printf("Wrong mark value: %s\n", optarg);
+						display_usage(EXIT_FAILURE);
 					}
-                    		} else {
+				} else {
 					globalArgs.mark = 0x10000064;
 					printf("mark 0x%x\n", globalArgs.mark);
 				}
-					break;
+				break;
 			case 'd':
 				globalArgs.daemon = 1;
     				break;
@@ -554,51 +574,46 @@ int main(int argc, char **argv)
 				display_usage(EXIT_FAILURE);
 			case 0:
         			if( strcmp( "ttllan", longOpts[option_index].name ) == 0 ) {
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 255){
-					    globalArgs.ttllan = opta;
+				    if(parse_u32_arg(optarg, 1, 255, &opta)){
+					    globalArgs.ttllan = (uint8_t)opta;
 				    }else{
-					    printf("Wrong ttllan value: %u\n", opta);
+					    printf("Wrong ttllan value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
 				}
 			if( strcmp( "splittcpsizepacket", longOpts[option_index].name ) == 0 ) {
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 65535){
-					    globalArgs.splittcpsizepacket = opta;
+				    if(parse_u32_arg(optarg, 1, 65535, &opta)){
+					    globalArgs.splittcpsizepacket = (int)opta;
 				    }else{
-					    printf("Wrong splittcpsizepacket value: %u\n", opta);
+					    printf("Wrong splittcpsizepacket value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
 				}
 			if( strcmp( "countsyn", longOpts[option_index].name ) == 0 ) {
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 65535){
-					    globalArgs.countsyn = opta;
+				    if(parse_u32_arg(optarg, 1, 65535, &opta)){
+					    globalArgs.countsyn = (int)opta;
 				    }else{
-					    printf("Wrong countsyn value: %u\n", opta);
+					    printf("Wrong countsyn value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
 				}
 			if( strcmp( "counthttp", longOpts[option_index].name ) == 0 ) {
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 65535){
-					    globalArgs.counthttp = opta;
+				    if(parse_u32_arg(optarg, 1, 65535, &opta)){
+					    globalArgs.counthttp = (int)opta;
 				    }else{
-					    printf("Wrong counthttp value: %u\n", opta);
+					    printf("Wrong counthttp value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
 				}
 			if( strcmp( "countpacket", longOpts[option_index].name ) == 0 ) {
-				    opta = atoi(optarg);
-				    if(opta > 0 && opta <= 65535){
-					    globalArgs.countpacket = opta;
+				    if(parse_u32_arg(optarg, 1, 65535, &opta)){
+					    globalArgs.countpacket = (int)opta;
 				    }else{
-					    printf("Wrong countpacket value: %u\n", opta);
+					    printf("Wrong countpacket value: %s\n", optarg);
 					    display_usage(EXIT_FAILURE);
 				    }
 				    break;
@@ -612,7 +627,8 @@ int main(int argc, char **argv)
 
 	if(globalArgs.daemon == 1) {
 		printf("daemonize\n");
-		daemonize();
+		fflush(stdout);
+		daemonize_fork();
 	}
 	if(setpriority(PRIO_PROCESS, getpid(), -20) == -1) {
 		printf("set priority notice (non-fatal)\n");
@@ -630,7 +646,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "error during nfq_open()\n");
 		exit(1);
 	}
-	if(nfnl_rcvbufsiz(nfq_nfnlh(h), 2097152) == -1) {
+	unsigned int rcvbuf = nfnl_rcvbufsiz(nfq_nfnlh(h), 2097152);
+	if (rcvbuf == 0) {
 		printf("nfnl_rcvbufsize warning: unable to set 2MB netlink buffer\n");
 	}
 
@@ -651,8 +668,9 @@ int main(int argc, char **argv)
 	}
 
 	printf("binding this socket to queue '%u'\nchange ttl to '%hhu'\nSplit tcp package '%i'\n",
-		globalArgs.queue_num, globalArgs.ttlwan, globalArgs.splittcp);
+		globalArgs.queue_num, globalArgs.ttl, globalArgs.splittcp);
 
+	qh = NULL;
 	for (int retry = 0; retry < 10; retry++) {
 		qh = nfq_create_queue(h, globalArgs.queue_num, &cb, NULL);
 		if (qh) break;
@@ -670,6 +688,9 @@ int main(int argc, char **argv)
 		exit(1);
 	}
 	nfq_set_queue_maxlen(qh, 4096);
+	if (nfq_set_queue_flags(qh, NFQA_CFG_F_FAIL_OPEN, NFQA_CFG_F_FAIL_OPEN) < 0) {
+		printf("nfq_set_queue_flags fail-open notice (non-fatal)\n");
+	}
 
 	fd = nfq_fd(h);
         
@@ -678,6 +699,9 @@ int main(int argc, char **argv)
 	}
 
 	printf("Waiting for packets (queue %u)...\n", globalArgs.queue_num);
+	if (globalArgs.daemon == 1) {
+		daemonize_redirect_stdio();
+	}
 	while (g_running) {
 		if ((rv = recv(fd, buf, sizeof(buf), 0)) >= 0) {
 			int r = nfq_handle_packet(h, buf, rv);

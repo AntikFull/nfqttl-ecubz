@@ -1,7 +1,7 @@
 SKIPUNZIP=0
 
 MOD_VER=$(grep '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)
-[ -z "$MOD_VER" ] && MOD_VER="v15.2.1"
+[ -z "$MOD_VER" ] && MOD_VER="v15.2.2"
 
 # Восстановление Qualcomm DPM/QTI, если предыдущие версии модуля ошибочно сбросили их в 0
 if [ "$(getprop persist.vendor.net.dpm.feature 2>/dev/null)" = "0" ]; then
@@ -162,11 +162,11 @@ fi
 
 ui_print "- Бинарник проверен: ELF $ARCH_DIR, $(wc -c < "$MODPATH/nfqttl") байт"
 
-set_perm $MODPATH/nfqttl 0 0 0755
-set_perm $MODPATH/service.sh 0 0 0755
-set_perm $MODPATH/debug_log.sh 0 0 0755
-set_perm $MODPATH/action.sh 0 0 0755
-[ -f "$MODPATH/uninstall.sh" ] && set_perm $MODPATH/uninstall.sh 0 0 0755
+set_perm "$MODPATH/nfqttl" 0 0 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/debug_log.sh" 0 0 0755
+set_perm "$MODPATH/action.sh" 0 0 0755
+[ -f "$MODPATH/uninstall.sh" ] && set_perm "$MODPATH/uninstall.sh" 0 0 0755
 
 ui_print "- Установка завершена успешно!"
 ui_print "- Требуется перезагрузка."

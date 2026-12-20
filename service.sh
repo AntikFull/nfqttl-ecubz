@@ -41,9 +41,17 @@ if [ "$1" != "--watchdog" ]; then
 fi
 
 VERSION=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
-[ -z "$VERSION" ] && VERSION="v15.2.1"
+[ -z "$VERSION" ] && VERSION="v15.2.2"
 VERSION_CODE=$(grep '^versionCode=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
-[ -z "$VERSION_CODE" ] && VERSION_CODE="1521"
+[ -z "$VERSION_CODE" ] && VERSION_CODE="1522"
+
+if [ "$1" != "--watchdog" ]; then
+    _boot_wait=0
+    while [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] && [ "$_boot_wait" -lt 60 ]; do
+        sleep 2
+        _boot_wait=$((_boot_wait + 2))
+    done
+fi
 
 echo "$VERSION ($VERSION_CODE)" > "$MODDIR/.applied_version" 2>/dev/null || true
 
@@ -80,7 +88,8 @@ NO6=0
 [ -f "$MODDIR/no6" ] && NO6=1
 
 # tun+ исключен из сотовых интерфейсов для предотвращения пересечения NAT
-CELL_IFS="rmnet+ r_rmnet_data+ ccmni+ pdp+ v4-rmnet+ wwan+"
+BASE_CELL_IFS="rmnet+ r_rmnet_data+ ccmni+ pdp+ v4-rmnet+ wwan+"
+CELL_IFS="$BASE_CELL_IFS"
 CLIENT_IFS="wlan+ ap+ swlan+ softap+ rndis+ usb+ bt-pan+ pan+"
 
 IPT_W=""
@@ -88,8 +97,13 @@ if iptables -w 2 -t mangle -L -n >/dev/null 2>&1; then
     IPT_W="-w 5"
 fi
 
+HAS_IP6TABLES=0
+if command -v ip6tables >/dev/null 2>&1 && ip6tables $IPT_W -t mangle -L -n >/dev/null 2>&1 && ip6tables $IPT_W -t filter -L -n >/dev/null 2>&1; then
+    HAS_IP6TABLES=1
+fi
+
 IPT4() { iptables $IPT_W "$@" 2>/dev/null; }
-IPT6() { ip6tables $IPT_W "$@" 2>/dev/null; }
+IPT6() { [ "$HAS_IP6TABLES" -eq 1 ] || return 1; ip6tables $IPT_W "$@" 2>/dev/null; }
 
 # Сохранение исходных системных настроек для безопасного отката при удалении
 ORIG_CONF="$MODDIR/.original.conf"
@@ -646,7 +660,7 @@ vpn_state_healthy() {
 
     IPT4 -t filter -C FORWARD -j nfqttl_vpn_fwd || return 1
     IPT4 -t nat -C POSTROUTING -j nfqttl_vpn_nat || return 1
-    IPT6 -t filter -C FORWARD -j nfqttl_vpn6_fwd || return 1
+    [ "$HAS_IP6TABLES" -eq 0 ] || IPT6 -t filter -C FORWARD -j nfqttl_vpn6_fwd || return 1
 
     _vsh_dns=$(read_vpn_dns_server 2>/dev/null)
     if [ -n "$_vsh_dns" ]; then
@@ -746,8 +760,25 @@ apply_vpn_tether_rules() {
     # 5. Smart Auto DNS Redirect: предотвращение DNS Deadlock при активном VPN
     _avtr_vpn_dns=$(read_vpn_dns_server 2>/dev/null)
     if [ -z "$_avtr_vpn_dns" ]; then
-        _avtr_vpn_dns=$(getprop net.dns1 2>/dev/null)
-        valid_ipv4_literal "$_avtr_vpn_dns" || _avtr_vpn_dns="1.1.1.1"
+        _avtr_cand_dns=$(getprop net.dns1 2>/dev/null)
+        if valid_ipv4_literal "$_avtr_cand_dns"; then
+            _avtr_dns_dev=$(vpn_table_route_get_dev "$_avtr_source_tbl" "$_avtr_cand_dns")
+            [ -n "$_avtr_dns_dev" ] || _avtr_dns_dev=$(ip route get "$_avtr_cand_dns" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
+            if [ "$_avtr_dns_dev" = "$_avtr_tun_dev" ]; then
+                _avtr_vpn_dns="$_avtr_cand_dns"
+            else
+                case "$_avtr_cand_dns" in
+                    10.*|127.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|192.168.*|0.*)
+                        _avtr_vpn_dns="1.1.1.1"
+                        ;;
+                    *)
+                        _avtr_vpn_dns="$_avtr_cand_dns"
+                        ;;
+                esac
+            fi
+        else
+            _avtr_vpn_dns="1.1.1.1"
+        fi
     fi
     if [ -n "$_avtr_vpn_dns" ]; then
         IPT4 -t nat -N nfqttl_vpn_dns || { cleanup_vpn_tether_rules; return 1; }
@@ -760,13 +791,15 @@ apply_vpn_tether_rules() {
     fi
 
     # 6. IPv6 в Auto VPN изолирован в собственной цепочке.
-    IPT6 -N nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
-    IPT6 -F nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
-    IPT6 -I FORWARD 1 -j nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
-    for _avtr_tif in $_avtr_tether_devs; do
-        IPT6 -A nfqttl_vpn6_fwd -i "$_avtr_tif" -j DROP || { cleanup_vpn_tether_rules; return 1; }
-        IPT6 -A nfqttl_vpn6_fwd -o "$_avtr_tif" -j DROP || { cleanup_vpn_tether_rules; return 1; }
-    done
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        IPT6 -N nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
+        IPT6 -F nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
+        IPT6 -I FORWARD 1 -j nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
+        for _avtr_tif in $_avtr_tether_devs; do
+            IPT6 -A nfqttl_vpn6_fwd -i "$_avtr_tif" -j DROP || { cleanup_vpn_tether_rules; return 1; }
+            IPT6 -A nfqttl_vpn6_fwd -o "$_avtr_tif" -j DROP || { cleanup_vpn_tether_rules; return 1; }
+        done
+    fi
 
     ip route flush cache 2>/dev/null || true
 
@@ -878,6 +911,7 @@ for _cmd in IPT4 IPT6; do
     drop_chain "$_cmd" mangle nfqttlo
     drop_chain "$_cmd" mangle nfqttlb
     drop_chain "$_cmd" mangle nfqttlc
+    drop_chain "$_cmd" mangle nfqttl_drop
     drop_chain "$_cmd" mangle nfqttlm
     drop_chain "$_cmd" mangle nfqttlq
     drop_chain "$_cmd" nat    nfqttln
@@ -889,10 +923,17 @@ done
 cleanup_vpn_tether_rules
 kill_nfqttl
 
-UPSTREAMS=$(default_upstreams)
-for _u in $UPSTREAMS; do
-    iface_covered_by_list "$_u" $CELL_IFS || CELL_IFS="$CELL_IFS $_u"
-done
+refresh_cell_ifs() {
+    _new_upstreams=$(default_upstreams)
+    _new_cell="$BASE_CELL_IFS"
+    for _u in $_new_upstreams; do
+        iface_covered_by_list "$_u" $_new_cell || _new_cell="$_new_cell $_u"
+    done
+    UPSTREAMS="$_new_upstreams"
+    CELL_IFS="$_new_cell"
+}
+
+refresh_cell_ifs
 
 # ============================================================================
 # РЕАЛЬНАЯ ПРОВЕРКА ВОЗМОЖНОСТЕЙ ЯДРА (KERNEL PROBE В ТЕСТОВЫХ ЦЕПОЧКАХ)
@@ -994,34 +1035,44 @@ done
 INGRESS4_MODE="none"
 INGRESS6_MODE="none"
 
-if [ "$HAS_TTL4" -eq 1 ]; then
-    for _c in $CELL_IFS; do
-        IPT4 -t mangle -A nfqttlp -i "$_c" -j TTL --ttl-set $TTL_VALUE
-    done
-    INGRESS4_MODE="native"
-elif [ -f "$MODDIR/ingressfix" ] && [ "$HAS_NFQ4_RULE" -eq 1 ]; then
-    for _c in $CELL_IFS; do
-        IPT4 -t mangle -A nfqttlp -i "$_c" -m ttl --ttl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
-    done
-    INGRESS4_MODE="nfqueue"
-fi
+populate_ingress_rules() {
+    IPT4 -t mangle -F nfqttlp 2>/dev/null || true
+    IPT6 -t mangle -F nfqttlp 2>/dev/null || true
+    INGRESS4_MODE="none"
+    INGRESS6_MODE="none"
 
-if [ "$HAS_HL6" -eq 1 ]; then
-    for _c in $CELL_IFS; do
-        IPT6 -t mangle -A nfqttlp -i "$_c" -j HL --hl-set $TTL_VALUE
-    done
-    INGRESS6_MODE="native"
-elif [ -f "$MODDIR/ingressfix" ] && [ "$HAS_NFQ6_RULE" -eq 1 ]; then
-    for _c in $CELL_IFS; do
-        IPT6 -t mangle -A nfqttlp -i "$_c" -m hl --hl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
-    done
-    INGRESS6_MODE="nfqueue"
-fi
+    if [ "$HAS_TTL4" -eq 1 ]; then
+        for _c in $CELL_IFS; do
+            IPT4 -t mangle -A nfqttlp -i "$_c" -j TTL --ttl-set $TTL_VALUE
+        done
+        INGRESS4_MODE="native"
+    elif [ -f "$MODDIR/ingressfix" ] && [ "$HAS_NFQ4_RULE" -eq 1 ]; then
+        for _c in $CELL_IFS; do
+            IPT4 -t mangle -A nfqttlp -i "$_c" -m ttl --ttl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+        done
+        INGRESS4_MODE="nfqueue"
+    fi
 
-[ "$INGRESS4_MODE" != "none" ] && IPT4 -t mangle -I PREROUTING 1 -j nfqttlp
-[ "$INGRESS6_MODE" != "none" ] && IPT6 -t mangle -I PREROUTING 1 -j nfqttlp
+    if [ "$HAS_HL6" -eq 1 ]; then
+        for _c in $CELL_IFS; do
+            IPT6 -t mangle -A nfqttlp -i "$_c" -j HL --hl-set $TTL_VALUE
+        done
+        INGRESS6_MODE="native"
+    elif [ -f "$MODDIR/ingressfix" ] && [ "$HAS_NFQ6_RULE" -eq 1 ]; then
+        for _c in $CELL_IFS; do
+            IPT6 -t mangle -A nfqttlp -i "$_c" -m hl --hl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+        done
+        INGRESS6_MODE="nfqueue"
+    fi
 
-INGRESS_MODE="v4:$INGRESS4_MODE,v6:$INGRESS6_MODE"
+    del_jump IPT4 mangle PREROUTING nfqttlp
+    del_jump IPT6 mangle PREROUTING nfqttlp
+    [ "$INGRESS4_MODE" != "none" ] && IPT4 -t mangle -I PREROUTING 1 -j nfqttlp
+    [ "$INGRESS6_MODE" != "none" ] && IPT6 -t mangle -I PREROUTING 1 -j nfqttlp
+    INGRESS_MODE="v4:$INGRESS4_MODE,v6:$INGRESS6_MODE"
+}
+
+populate_ingress_rules
 
 # 2. OUTPUT Filter (блокировка Time Exceeded для скрытия hop trace)
 for _cmd in IPT4 IPT6; do
@@ -1030,10 +1081,16 @@ for _cmd in IPT4 IPT6; do
     "$_cmd" -t filter -I OUTPUT 1 -j nfqttlf
 done
 
-for _c in $CELL_IFS; do
-    IPT4 -t filter -A nfqttlf -o "$_c" -p icmp   --icmp-type 11 -j DROP
-    IPT6 -t filter -A nfqttlf -o "$_c" -p icmpv6 --icmpv6-type 3 -j DROP
-done
+populate_output_filter() {
+    IPT4 -t filter -F nfqttlf 2>/dev/null || true
+    IPT6 -t filter -F nfqttlf 2>/dev/null || true
+    for _c in $CELL_IFS; do
+        IPT4 -t filter -A nfqttlf -o "$_c" -p icmp   --icmp-type 11 -j DROP
+        IPT6 -t filter -A nfqttlf -o "$_c" -p icmpv6 --icmpv6-type 3 -j DROP
+    done
+}
+
+populate_output_filter
 
 # 3. DNS Redirect (опционально). Включаем только если на телефоне реально
 # есть локальный listener :53; иначе REDIRECT может оставить клиентов без DNS.
@@ -1070,7 +1127,28 @@ for _cmd in IPT4 IPT6; do
     "$_cmd" -t mangle -F nfqttlb
     "$_cmd" -t mangle -N nfqttlc
     "$_cmd" -t mangle -F nfqttlc
+    "$_cmd" -t mangle -N nfqttl_drop
+    "$_cmd" -t mangle -F nfqttl_drop
 done
+
+BL_TARGET4="DROP"
+BL_TARGET6="DROP"
+if [ "$DEBUG_MODE" -eq 1 ]; then
+    if IPT4 -t mangle -A nfqttl_drop -m limit --limit 5/sec --limit-burst 10 -j LOG --log-prefix "NFQTTL-BLOCK: " && \
+       IPT4 -t mangle -A nfqttl_drop -j DROP; then
+        BL_TARGET4="nfqttl_drop"
+    else
+        IPT4 -t mangle -F nfqttl_drop 2>/dev/null || true
+    fi
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        if IPT6 -t mangle -A nfqttl_drop -m limit --limit 5/sec --limit-burst 10 -j LOG --log-prefix "NFQTTL-BLOCK: " && \
+           IPT6 -t mangle -A nfqttl_drop -j DROP; then
+            BL_TARGET6="nfqttl_drop"
+        else
+            IPT6 -t mangle -F nfqttl_drop 2>/dev/null || true
+        fi
+    fi
+fi
 
 # Блокировка NetBIOS / SMB
 for _cmd in IPT4 IPT6; do
@@ -1100,9 +1178,9 @@ if [ "$HAS_STR4" -eq 1 ] || [ "$HAS_STR6" -eq 1 ]; then
                 '#'*|'') continue ;;
             esac
             [ "$HAS_STR4" -eq 1 ] && IPT4 -t mangle -A nfqttlc -p tcp -m multiport --dports 80,443 \
-                -m length --length 0:1600 -m string --string "$_pattern" --algo bm -j DROP
+                -m length --length 0:1600 -m string --string "$_pattern" --algo bm -j "$BL_TARGET4"
             [ "$HAS_STR6" -eq 1 ] && IPT6 -t mangle -A nfqttlc -p tcp -m multiport --dports 80,443 \
-                -m length --length 0:1600 -m string --string "$_pattern" --algo bm -j DROP
+                -m length --length 0:1600 -m string --string "$_pattern" --algo bm -j "$BL_TARGET6"
         done < "$BL_FILE"
     fi
 fi
@@ -1199,20 +1277,32 @@ IPT6 -t mangle -A POSTROUTING -j nfqttlq
 
 requeue_tail() {
     del_jump IPT4 mangle POSTROUTING nfqttlq
-    del_jump IPT6 mangle POSTROUTING nfqttlq
     IPT4 -t mangle -A POSTROUTING -j nfqttlq
-    IPT6 -t mangle -A POSTROUTING -j nfqttlq
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        del_jump IPT6 mangle POSTROUTING nfqttlq
+        IPT6 -t mangle -A POSTROUTING -j nfqttlq
+    fi
+}
+
+rebuild_upstream_scoped_rules() {
+    populate_ingress_rules
+    populate_output_filter
+    populate_nfqttlq
+    rebuild_client_scoped_rules
+    requeue_tail
 }
 
 base_ruleset_healthy() {
     IPT4 -t mangle -C FORWARD -j nfqttlb || return 1
-    IPT6 -t mangle -C FORWARD -j nfqttlb || return 1
     IPT4 -t mangle -C POSTROUTING -j nfqttlq || return 1
-    IPT6 -t mangle -C POSTROUTING -j nfqttlq || return 1
     IPT4 -t filter -C OUTPUT -j nfqttlf || return 1
-    IPT6 -t filter -C OUTPUT -j nfqttlf || return 1
     IPT4 -t filter -C FORWARD -j nfqttlfwd || return 1
     IPT4 -t nat -C POSTROUTING -j nfqttlnat || return 1
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        IPT6 -t mangle -C FORWARD -j nfqttlb || return 1
+        IPT6 -t mangle -C POSTROUTING -j nfqttlq || return 1
+        IPT6 -t filter -C OUTPUT -j nfqttlf || return 1
+    fi
     [ "$DNS_REDIRECT_ACTIVE" -eq 0 ] || IPT4 -t nat -C PREROUTING -j nfqttln || return 1
     [ "$HAS_TTL4" -eq 0 ] || IPT4 -t mangle -C FORWARD -j nfqttlo || return 1
     [ "$HAS_HL6" -eq 0 ] || IPT6 -t mangle -C FORWARD -j nfqttlo || return 1
@@ -1223,22 +1313,24 @@ base_ruleset_healthy() {
     if [ "$HAS_TTL4" -eq 1 ] || [ "$HAS_NFQ4_RULE" -eq 1 ]; then
         IPT4 -t mangle -S nfqttlq 2>/dev/null | grep -q -- ' -o ' || return 1
     fi
-    if [ "$HAS_HL6" -eq 1 ] || [ "$HAS_NFQ6_RULE" -eq 1 ]; then
+    if [ "$HAS_IP6TABLES" -eq 1 ] && { [ "$HAS_HL6" -eq 1 ] || [ "$HAS_NFQ6_RULE" -eq 1 ]; }; then
         IPT6 -t mangle -S nfqttlq 2>/dev/null | grep -q -- ' -o ' || return 1
     fi
     for _hc in $(get_active_tether_ifaces "$UPSTREAMS"); do
         IPT4 -t filter -C nfqttlfwd -i "$_hc" -j ACCEPT || return 1
         IPT4 -t mangle -C nfqttlb -i "$_hc" -j nfqttlc || return 1
-        IPT6 -t mangle -C nfqttlb -i "$_hc" -j nfqttlc || return 1
+        [ "$HAS_IP6TABLES" -eq 0 ] || IPT6 -t mangle -C nfqttlb -i "$_hc" -j nfqttlc || return 1
     done
     return 0
 }
 
 repair_base_jumps() {
     IPT4 -t mangle -C FORWARD -j nfqttlb || IPT4 -t mangle -I FORWARD 1 -j nfqttlb
-    IPT6 -t mangle -C FORWARD -j nfqttlb || IPT6 -t mangle -I FORWARD 1 -j nfqttlb
     IPT4 -t filter -C OUTPUT -j nfqttlf || IPT4 -t filter -I OUTPUT 1 -j nfqttlf
-    IPT6 -t filter -C OUTPUT -j nfqttlf || IPT6 -t filter -I OUTPUT 1 -j nfqttlf
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        IPT6 -t mangle -C FORWARD -j nfqttlb || IPT6 -t mangle -I FORWARD 1 -j nfqttlb
+        IPT6 -t filter -C OUTPUT -j nfqttlf || IPT6 -t filter -I OUTPUT 1 -j nfqttlf
+    fi
     if ! IPT4 -t filter -C FORWARD -j nfqttlfwd; then
         if [ -f "$VPN_STATUS_FILE" ] && IPT4 -t filter -S nfqttl_vpn_fwd >/dev/null 2>&1; then
             IPT4 -t filter -I FORWARD 2 -j nfqttlfwd
@@ -1264,9 +1356,14 @@ repair_base_jumps() {
     [ "$HAS_HL6" -eq 0 ] || { IPT6 -t mangle -C FORWARD -j nfqttlo || IPT6 -t mangle -I FORWARD 1 -j nfqttlo; }
     [ "$INGRESS4_MODE" = "none" ] || { IPT4 -t mangle -C PREROUTING -j nfqttlp || IPT4 -t mangle -I PREROUTING 1 -j nfqttlp; }
     [ "$INGRESS6_MODE" = "none" ] || { IPT6 -t mangle -C PREROUTING -j nfqttlp || IPT6 -t mangle -I PREROUTING 1 -j nfqttlp; }
-    if ! IPT4 -t mangle -S nfqttlq 2>/dev/null | grep -q -- ' -o ' || ! IPT6 -t mangle -S nfqttlq 2>/dev/null | grep -q -- ' -o '; then
-        populate_nfqttlq
+    _need_pop_q=0
+    if { [ "$HAS_TTL4" -eq 1 ] || [ "$HAS_NFQ4_RULE" -eq 1 ]; } && ! IPT4 -t mangle -S nfqttlq 2>/dev/null | grep -q -- ' -o '; then
+        _need_pop_q=1
     fi
+    if [ "$HAS_IP6TABLES" -eq 1 ] && { [ "$HAS_HL6" -eq 1 ] || [ "$HAS_NFQ6_RULE" -eq 1 ]; } && ! IPT6 -t mangle -S nfqttlq 2>/dev/null | grep -q -- ' -o '; then
+        _need_pop_q=1
+    fi
+    [ "$_need_pop_q" -eq 1 ] && populate_nfqttlq
     requeue_tail
 }
 
@@ -1338,8 +1435,9 @@ watchdog() {
     _ruleset_fail_count=0
 
     while true; do
-        # 1. Проверка состояния раздачи
-        if tether_up; then
+        # 1. Единичная проверка активных downstream-интерфейсов
+        _curr_tether=$(get_active_tether_ifaces "$UPSTREAMS")
+        if [ -n "$_curr_tether" ]; then
             _interval=1
             _tether=0
         else
@@ -1347,9 +1445,20 @@ watchdog() {
             _tether=1
         fi
 
+        # 1.1 Обновление динамических upstreams при переходе раздачи или раз в 6 тиков
+        if { [ "$_tether" -eq 0 ] && [ "$tether_prev" -ne 0 ]; } || [ "$_ruleset_tick" -eq 0 ]; then
+            _prev_cell_ifs="$CELL_IFS"
+            refresh_cell_ifs
+            if [ "$CELL_IFS" != "$_prev_cell_ifs" ]; then
+                rebuild_upstream_scoped_rules
+                _curr_tether="$ACTIVE_BASE_CLIENTS"
+                LAST_BASE_TETHER_DEVS="$_curr_tether"
+                wd_log "upstreams обновлены: '$UPSTREAMS'"
+            fi
+        fi
+
         # 2. Проверка и применение VPN Tethering
         _curr_vpn=$(detect_vpn_iface)
-        _curr_tether=$(get_active_tether_ifaces "$UPSTREAMS")
 
         if [ -n "$_curr_vpn" ] && [ -n "$_curr_tether" ]; then
             _curr_tbl=$(get_vpn_table "$_curr_vpn" 2>/dev/null)

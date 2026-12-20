@@ -96,6 +96,7 @@ for _cmd in IPT4 IPT6; do
     drop_chain "$_cmd" mangle nfqttlo
     drop_chain "$_cmd" mangle nfqttlb
     drop_chain "$_cmd" mangle nfqttlc
+    drop_chain "$_cmd" mangle nfqttl_drop
     drop_chain "$_cmd" mangle nfqttlm
     drop_chain "$_cmd" mangle nfqttlq
     drop_chain "$_cmd" nat    nfqttln
