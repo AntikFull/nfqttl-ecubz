@@ -33,7 +33,7 @@
 #include <sys/poll.h>
 
 
-#define Version "v15.2.2"
+#define Version "v15.3.0"
 
 #include <sys/resource.h>
 #include <signal.h>
@@ -83,6 +83,7 @@ struct globalArgs_t {
 
     int splittcp;
     int splittcpsizepacket;
+    int strict;
 
     int sock;
 } globalArgs;
@@ -98,6 +99,7 @@ static const struct option longOpts[] = {
     { "uid", optional_argument, NULL, 'u' },
     { "daemon", no_argument, NULL, 'd' },
     { "help", no_argument, NULL, 'h' },
+    { "strict", no_argument, NULL, 0 },
     { "splittcpsizepacket", required_argument, NULL, 0 },
     { "countsyn", required_argument, NULL, 0 },
     { "counthttp", required_argument, NULL, 0 },
@@ -453,6 +455,7 @@ void display_usage(int status)
 		"  -t1-255    --ttl=1-255          set time to live, default 64\n"
 		"  -s1-65535  --split-tcp=1-65535  split tcp sequence, default disable\n"
 		"  -u1-65535  --uid=1-65535        set uid and gid process\n"
+		"             --strict             disable NFQA_CFG_F_FAIL_OPEN\n"
 		"  -h         --help               print help\n",
 		Version );
 	exit(status);
@@ -482,6 +485,7 @@ int main(int argc, char **argv)
 
 	globalArgs.splittcp = 0;
 	globalArgs.splittcpsizepacket = 20;
+	globalArgs.strict = 0;
 
 	globalArgs.countsyn = 15;
 	globalArgs.counthttp = 12;
@@ -573,6 +577,10 @@ int main(int argc, char **argv)
 			case '?':
 				display_usage(EXIT_FAILURE);
 			case 0:
+        			if( strcmp( "strict", longOpts[option_index].name ) == 0 ) {
+					globalArgs.strict = 1;
+					break;
+				}
         			if( strcmp( "ttllan", longOpts[option_index].name ) == 0 ) {
 				    if(parse_u32_arg(optarg, 1, 255, &opta)){
 					    globalArgs.ttllan = (uint8_t)opta;
@@ -688,8 +696,12 @@ int main(int argc, char **argv)
 		exit(1);
 	}
 	nfq_set_queue_maxlen(qh, 4096);
-	if (nfq_set_queue_flags(qh, NFQA_CFG_F_FAIL_OPEN, NFQA_CFG_F_FAIL_OPEN) < 0) {
-		printf("nfq_set_queue_flags fail-open notice (non-fatal)\n");
+	if (!globalArgs.strict) {
+		if (nfq_set_queue_flags(qh, NFQA_CFG_F_FAIL_OPEN, NFQA_CFG_F_FAIL_OPEN) < 0) {
+			printf("nfq_set_queue_flags fail-open notice (non-fatal)\n");
+		}
+	} else {
+		printf("strict mode: NFQA_CFG_F_FAIL_OPEN disabled\n");
 	}
 
 	fd = nfq_fd(h);

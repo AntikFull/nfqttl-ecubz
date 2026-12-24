@@ -1,3 +1,12 @@
+# Список изменений Nfqttl eCubz v15.3.0 (1530)
+
+- **Строгий режим NFQUEUE и реакция watchdog на потери (`src/nfqttl.c`, `service.sh`):** в нативный демон добавлена опция `--strict`, отключающая `NFQA_CFG_F_FAIL_OPEN`; при наличии файла-флага `strict_nfq` демон запускается с `--strict`, а правила NFQUEUE добавляются без `--queue-bypass`, исключая пропуск необработанных пакетов. В `watchdog()` добавлен контроль роста `QUEUE_DROPPED`/`USER_DROPPED` (перезапуск и восстановление очереди при устойчивых потерях) и проверка зависания `queue_total` при наличии трафика в `nfqttlq`.
+- **Полноценный IPv6 в Auto VPN Tethering (`service.sh`, `uninstall.sh`):** при поддержке IPv6 туннелем и `ip6tables -t nat` (`MASQUERADE`) автоматически поднимаются маршрутизация `ROUTE6`/`RULE6`, `nfqttl_vpn6_fwd`, `nfqttl_vpn6_nat` (и `nfqttl_vpn6_dns` при поддержке `DNAT6`); при отсутствии поддержки IPv6 NAT или IPv4-only VPN выполняется безопасный откат в fail-closed `nfqttl_vpn6_fwd DROP`.
+- **Верификация Offload, очистка kernel probe и контроль счётчиков (`service.sh`, `action.sh`, `debug_log.sh`):** `kill_offload()` проверяет фактические значения `tether_offload_disabled`, `override_tether_enable_bpf_offload` и `persist.sys.tether.offload.enable`; перед созданием тестовых цепочек `_probe_ttl`, `_probe_hl`, `_probe_str` выполняется принудительная очистка оставшихся цепочек; в `watchdog()`, `action.sh` и `debug_log.sh` добавлены вывод активных флагов (`strict_nfq`, `no6`, `noquic`, `keep_offload`, `ingressfix`, `dns_redirect`), фактического статуса offload и счётчиков пакетов IPv4/IPv6.
+- **Пересборка под 4 ABI:** нативный демон `nfqttl` пересобран через NDK 28.2 (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), обновлены `BINARY_SHA256.txt` и корневой `nfqttl`.
+
+---
+
 # Список изменений Nfqttl eCubz v15.2.2 (1522)
 
 - **Отказоустойчивость на ядрах без IPv6 netfilter (`service.sh`):** добавлен флаг доступности `HAS_IP6TABLES`; функции `IPT6()`, `apply_vpn_tether_rules()`, `vpn_state_healthy()`, `base_ruleset_healthy()`, `repair_base_jumps()` и `requeue_tail()` больше не вызывают ложный откат или перезапуск службы при отсутствии `ip6tables`.

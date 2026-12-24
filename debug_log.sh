@@ -99,6 +99,7 @@ echo "tether_offload_disabled = $OFFLOAD_DISABLED"
 
 OVERRIDE_BPF=$(/system/bin/device_config get connectivity override_tether_enable_bpf_offload 2>/dev/null || device_config get connectivity override_tether_enable_bpf_offload 2>/dev/null || echo "null")
 echo "override_tether_enable_bpf_offload = $OVERRIDE_BPF"
+echo "persist.sys.tether.offload.enable = $(getprop persist.sys.tether.offload.enable 2>/dev/null)"
 echo ""
 
 echo "--- 7. ROUTING & NETFILTER BACKEND ---"
@@ -145,8 +146,13 @@ if [ -f "$MODDIR/.vpn_tether_rules" ]; then
     cat "$MODDIR/.vpn_tether_rules"
     _dbg_vpn_tbl=$(awk -F'|' '$1 == "ROUTE4" && $2 != "" {print $2; exit}' "$MODDIR/.vpn_tether_rules" 2>/dev/null)
     if [ -n "$_dbg_vpn_tbl" ]; then
-        echo "[Module-owned tether routing table: $_dbg_vpn_tbl]"
+        echo "[Module-owned tether routing table (v4): $_dbg_vpn_tbl]"
         ip route show table "$_dbg_vpn_tbl" 2>/dev/null
+    fi
+    _dbg_vpn6_tbl=$(awk -F'|' '$1 == "ROUTE6" && $2 != "" {print $2; exit}' "$MODDIR/.vpn_tether_rules" 2>/dev/null)
+    if [ -n "$_dbg_vpn6_tbl" ]; then
+        echo "[Module-owned tether routing table (v6): $_dbg_vpn6_tbl]"
+        ip -6 route show table "$_dbg_vpn6_tbl" 2>/dev/null
     fi
 fi
 echo "[VPN FORWARD, NAT & IPv6 Chains]"
@@ -154,6 +160,8 @@ iptables -t filter -L nfqttl_vpn_fwd -n -v 2>/dev/null
 iptables -t nat -L nfqttl_vpn_nat -n -v 2>/dev/null
 iptables -t nat -L nfqttl_vpn_dns -n -v 2>/dev/null
 ip6tables -t filter -L nfqttl_vpn6_fwd -n -v 2>/dev/null
+ip6tables -t nat -L nfqttl_vpn6_nat -n -v 2>/dev/null
+ip6tables -t nat -L nfqttl_vpn6_dns -n -v 2>/dev/null
 echo ""
 
 echo "--- 8.2 ENGINE INTEGRITY & HEALTH CHECK ---"
@@ -185,10 +193,10 @@ else
 fi
 
 _owned_rules=0
-[ -f "$MODDIR/.vpn_tether_rules" ] && _owned_rules=$(grep -c '^RULE4|' "$MODDIR/.vpn_tether_rules" 2>/dev/null || echo 0)
+[ -f "$MODDIR/.vpn_tether_rules" ] && _owned_rules=$(grep -Ec '^RULE(4|6)\|' "$MODDIR/.vpn_tether_rules" 2>/dev/null || echo 0)
 echo "Module-owned VPN policy rules: $_owned_rules"
 echo "Foreign/other pref 3000 rules (informational only): $(ip rule show 2>/dev/null | grep -c '^3000:')"
-echo "Flags: ingressfix=$([ -f "$MODDIR/ingressfix" ] && echo 1 || echo 0) noquic=$([ -f "$MODDIR/noquic" ] && echo 1 || echo 0) no6=$([ -f "$MODDIR/no6" ] && echo 1 || echo 0) keep_offload=$([ -f "$MODDIR/keep_offload" ] && echo 1 || echo 0) dns_redirect=$([ -f "$MODDIR/dns_redirect" ] && echo 1 || echo 0)"
+echo "Flags: strict_nfq=$([ -f "$MODDIR/strict_nfq" ] && echo 1 || echo 0) ingressfix=$([ -f "$MODDIR/ingressfix" ] && echo 1 || echo 0) noquic=$([ -f "$MODDIR/noquic" ] && echo 1 || echo 0) no6=$([ -f "$MODDIR/no6" ] && echo 1 || echo 0) keep_offload=$([ -f "$MODDIR/keep_offload" ] && echo 1 || echo 0) dns_redirect=$([ -f "$MODDIR/dns_redirect" ] && echo 1 || echo 0)"
 echo ""
 
 echo "--- 9. IP6TABLES RULES WITH PACKET COUNTERS ---"

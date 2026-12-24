@@ -28,6 +28,12 @@ Nfqttl eCubz — модуль обработки TTL/Hop Limit и сетевых
 * **ОС Android:** Android 7.0 — Android 16 (архитектуры `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 * **Root-менеджеры:** KernelSU, KernelSU Next, APatch, Magisk (v20.4+).
 
+## v15.3.0: Strict NFQUEUE Mode, IPv6 Auto VPN & Offload Verification
+
+- **Строгий режим NFQUEUE (`strict_nfq`) и восстановление при потерях:** добавлен CLI-флаг `--strict` в `nfqttl` (без `NFQA_CFG_F_FAIL_OPEN`) и флаг модуля `strict_nfq` (правила NFQUEUE без `--queue-bypass`); `watchdog()` перезапускает демон при устойчивом росте `queue_dropped`/`user_dropped` или при остановке `queue_total`.
+- **Полноценный IPv6 в Auto VPN Tethering:** автоматическое создание `ROUTE6`/`RULE6` и `ip6tables` NAT6 (`nfqttl_vpn6_fwd`, `nfqttl_vpn6_nat`, `nfqttl_vpn6_dns`) при поддержке со стороны ядра и туннеля, с автоматическим откатом в `DROP`-изоляцию на IPv4-only VPN.
+- **Проверка фактического отключения offload и kernel probe:** `kill_offload()` контролирует реальные значения `tether_offload_disabled` / `bpf_offload` / `persist.sys.tether.offload.enable`; `test_native_ttl4`, `test_native_hl6`, `test_str4`, `test_str6` очищают тестовые цепочки до создания; в `action.sh` и `debug_log.sh` добавлены счётчики пакетов IPv4/IPv6 и список активных флагов.
+
 ## v15.2.2: Compatibility, Dynamic Upstreams & Native Fixes
 
 - **Ядра без IPv6 netfilter:** добавлена проверка `HAS_IP6TABLES` в `service.sh` — отсутствие `ip6tables` больше не срывает Auto VPN Tethering и проверку целостности правил.

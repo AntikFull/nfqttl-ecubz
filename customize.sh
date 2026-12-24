@@ -1,7 +1,7 @@
 SKIPUNZIP=0
 
 MOD_VER=$(grep '^version=' "$MODPATH/module.prop" 2>/dev/null | cut -d= -f2)
-[ -z "$MOD_VER" ] && MOD_VER="v15.2.2"
+[ -z "$MOD_VER" ] && MOD_VER="v15.3.0"
 
 # Восстановление Qualcomm DPM/QTI, если предыдущие версии модуля ошибочно сбросили их в 0
 if [ "$(getprop persist.vendor.net.dpm.feature 2>/dev/null)" = "0" ]; then
@@ -24,12 +24,16 @@ if [ "$OLD_MOD" != "$MODPATH" ] && [ -d "$OLD_MOD" ]; then
         fi
     fi
 
-    for _flag in debug DEBUG noquic no6 keep_offload dns_redirect ingressfix; do
+    for _flag in debug DEBUG noquic no6 keep_offload dns_redirect ingressfix strict_nfq; do
         [ -f "$OLD_MOD/$_flag" ] && touch "$MODPATH/$_flag" 2>/dev/null || true
     done
     if [ -f "$OLD_MOD/vpn_dns_server" ]; then
         cp -f "$OLD_MOD/vpn_dns_server" "$MODPATH/vpn_dns_server" 2>/dev/null || true
         chmod 600 "$MODPATH/vpn_dns_server" 2>/dev/null || true
+    fi
+    if [ -f "$OLD_MOD/vpn_dns6_server" ]; then
+        cp -f "$OLD_MOD/vpn_dns6_server" "$MODPATH/vpn_dns6_server" 2>/dev/null || true
+        chmod 600 "$MODPATH/vpn_dns6_server" 2>/dev/null || true
     fi
     [ -f "$OLD_MOD/strict_block" ] && ui_print "- [i] strict_block устарел и не переносится: в service.sh он не использовался."
 

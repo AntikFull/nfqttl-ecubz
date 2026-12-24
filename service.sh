@@ -41,9 +41,9 @@ if [ "$1" != "--watchdog" ]; then
 fi
 
 VERSION=$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
-[ -z "$VERSION" ] && VERSION="v15.2.2"
+[ -z "$VERSION" ] && VERSION="v15.3.0"
 VERSION_CODE=$(grep '^versionCode=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)
-[ -z "$VERSION_CODE" ] && VERSION_CODE="1522"
+[ -z "$VERSION_CODE" ] && VERSION_CODE="1530"
 
 if [ "$1" != "--watchdog" ]; then
     _boot_wait=0
@@ -73,6 +73,7 @@ VPN_PREF_MAX=3099
 VPN_ROUTE_TABLE_MIN=6500
 VPN_ROUTE_TABLE_MAX=6599
 VPN_DNS_SERVER_FILE="$MODDIR/vpn_dns_server"
+VPN_DNS6_SERVER_FILE="$MODDIR/vpn_dns6_server"
 
 ensure_sd_log_dir() {
     [ -d "$SD_LOG_DIR" ] && return 0
@@ -82,10 +83,27 @@ ensure_sd_log_dir() {
 DEBUG_MODE=0
 NOQUIC=0
 NO6=0
+STRICT_NFQ=0
+KEEP_OFFLOAD=0
+INGRESS_FIX_FLAG=0
+DNS_REDIRECT_FLAG=0
 [ -f "$MODDIR/debug" ] && DEBUG_MODE=1
 [ -f "$MODDIR/DEBUG" ] && DEBUG_MODE=1
 [ -f "$MODDIR/noquic" ] && NOQUIC=1
 [ -f "$MODDIR/no6" ] && NO6=1
+[ -f "$MODDIR/strict_nfq" ] && STRICT_NFQ=1
+[ -f "$MODDIR/keep_offload" ] && KEEP_OFFLOAD=1
+[ -f "$MODDIR/ingressfix" ] && INGRESS_FIX_FLAG=1
+[ -f "$MODDIR/dns_redirect" ] && DNS_REDIRECT_FLAG=1
+
+if [ "$STRICT_NFQ" -eq 1 ]; then
+    NFQ_BYPASS_ARG=""
+    NFQ_DAEMON_ARGS="-d --strict"
+else
+    NFQ_BYPASS_ARG="--queue-bypass"
+    NFQ_DAEMON_ARGS="-d"
+fi
+OFFLOAD_MODE="unknown"
 
 # tun+ исключен из сотовых интерфейсов для предотвращения пересечения NAT
 BASE_CELL_IFS="rmnet+ r_rmnet_data+ ccmni+ pdp+ v4-rmnet+ wwan+"
@@ -141,8 +159,10 @@ nfqttl_daemon_log_rotate() {
     fi
 }
 
+QUEUE_TOTAL=0
 QUEUE_DROPPED=0
 USER_DROPPED=0
+LAST_QUEUE_TOTAL=0
 LAST_QUEUE_DROPPED=0
 LAST_USER_DROPPED=0
 
@@ -150,6 +170,10 @@ nfqueue_bound() {
     [ -r /proc/net/netfilter/nfnetlink_queue ] || return 1
     while read -r _q _pid _tot _cmode _crange _qdrop _udrop _rest; do
         if [ "$_q" = "$QUEUE_NUM" ]; then
+            case "$_tot" in ''|*[!0-9]*) _tot=0 ;; esac
+            case "$_qdrop" in ''|*[!0-9]*) _qdrop=0 ;; esac
+            case "$_udrop" in ''|*[!0-9]*) _udrop=0 ;; esac
+            QUEUE_TOTAL=$_tot
             QUEUE_DROPPED=$_qdrop
             USER_DROPPED=$_udrop
             return 0
@@ -289,6 +313,15 @@ list_has_word() {
 get_iface_v4_cidrs() {
     _dev="$1"
     ip -4 -o addr show dev "$_dev" 2>/dev/null | awk '$3 == "inet" {print $4}'
+}
+
+get_iface_v6_cidrs() {
+    _dev="$1"
+    ip -6 -o addr show dev "$_dev" 2>/dev/null | awk '$3 == "inet6" && $4 !~ /^fe80:/ {print $4}'
+}
+
+get_chain_pkts() { # $1=IPT4|IPT6 $2=table $3=chain
+    "$1" -t "$2" -L "$3" -n -v -x 2>/dev/null | awk 'NR>2 && $1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}'
 }
 
 # Используем только реально выбранные default-egress интерфейсы, а не все
@@ -520,7 +553,8 @@ tether_up() {
 alloc_vpn_pref() {
     _avp_p=$VPN_PREF_MIN
     while [ "$_avp_p" -le "$VPN_PREF_MAX" ]; do
-        if ! ip rule show 2>/dev/null | awk -v p="${_avp_p}:" '$1 == p {found=1} END {exit found ? 0 : 1}'; then
+        if ! ip rule show 2>/dev/null | awk -v p="${_avp_p}:" '$1 == p {found=1} END {exit found ? 0 : 1}' && \
+           ! ip -6 rule show 2>/dev/null | awk -v p="${_avp_p}:" '$1 == p {found=1} END {exit found ? 0 : 1}'; then
             echo "$_avp_p"
             return 0
         fi
@@ -534,6 +568,7 @@ alloc_vpn_route_table() {
     while [ "$_avt_tbl" -le "$VPN_ROUTE_TABLE_MAX" ]; do
         _avt_used=0
         ip rule show 2>/dev/null | grep -Eq "lookup[[:space:]]+${_avt_tbl}([[:space:]]|$)" && _avt_used=1
+        ip -6 rule show 2>/dev/null | grep -Eq "lookup[[:space:]]+${_avt_tbl}([[:space:]]|$)" && _avt_used=1
         [ -n "$(ip route show table "$_avt_tbl" 2>/dev/null)" ] && _avt_used=1
         [ -n "$(ip -6 route show table "$_avt_tbl" 2>/dev/null)" ] && _avt_used=1
         if [ -r /data/misc/net/rt_tables ] && awk -v t="$_avt_tbl" '$1 == t {found=1} END {exit found ? 0 : 1}' /data/misc/net/rt_tables 2>/dev/null; then
@@ -553,11 +588,38 @@ owned_vpn_route_table() {
     awk -F'|' '$1 == "ROUTE4" && $2 != "" {print $2; exit}' "$VPN_RULES_FILE" 2>/dev/null
 }
 
+owned_vpn6_route_table() {
+    [ -r "$VPN_RULES_FILE" ] || return 1
+    awk -F'|' '$1 == "ROUTE6" && $2 != "" {print $2; exit}' "$VPN_RULES_FILE" 2>/dev/null
+}
+
+owned_vpn6_mode() {
+    [ -r "$VPN_RULES_FILE" ] || { echo "drop"; return 0; }
+    _m=$(awk -F'|' '$1 == "MODE6" && $2 != "" {print $2; exit}' "$VPN_RULES_FILE" 2>/dev/null)
+    [ -n "$_m" ] && echo "$_m" || echo "drop"
+}
+
 vpn_pref_iif_table_present() {
     _vpip_pref="$1"
     _vpip_iif="$2"
     _vpip_tbl="$3"
     ip rule show 2>/dev/null | awk -v p="${_vpip_pref}:" -v i="$_vpip_iif" -v t="$_vpip_tbl" '
+        $1 == p {
+            hasi=0; hast=0
+            for (n=1; n<=NF; n++) {
+                if ($n == "iif" && $(n+1) == i) hasi=1
+                if ($n == "lookup" && $(n+1) == t) hast=1
+            }
+            if (hasi && hast) found=1
+        }
+        END {exit found ? 0 : 1}'
+}
+
+vpn6_pref_iif_table_present() {
+    _vpip_pref="$1"
+    _vpip_iif="$2"
+    _vpip_tbl="$3"
+    ip -6 rule show 2>/dev/null | awk -v p="${_vpip_pref}:" -v i="$_vpip_iif" -v t="$_vpip_tbl" '
         $1 == p {
             hasi=0; hast=0
             for (n=1; n<=NF; n++) {
@@ -579,6 +641,97 @@ vpn_owned_table_usable() {
     [ "$_votu_dev" = "$_votu_tun" ]
 }
 
+vpn6_table_route_get_dev() {
+    _tbl="$1"
+    _dst="$2"
+    _line=$(ip -6 route get "$_dst" table "$_tbl" 2>/dev/null | head -n 1)
+    [ -n "$_line" ] || _line=$(ip -6 route get "$_dst" lookup "$_tbl" 2>/dev/null | head -n 1)
+    echo "$_line" | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}'
+}
+
+vpn6_table_has_tun_routes() {
+    _tbl="$1"
+    _tun="$2"
+    [ -n "$_tbl" ] && [ -n "$_tun" ] || return 1
+    _routes=$(ip -6 route show table "$_tbl" 2>/dev/null)
+    [ -n "$_routes" ] || return 1
+    echo "$_routes" | grep -E "^default .*dev $_tun([[:space:]]|$)" >/dev/null 2>&1 && return 0
+    if echo "$_routes" | grep -E "^::/1 .*dev $_tun([[:space:]]|$)" >/dev/null 2>&1 && \
+       echo "$_routes" | grep -E "^8000::/1 .*dev $_tun([[:space:]]|$)" >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
+vpn6_table_usable() {
+    _tbl="$1"
+    _tun="$2"
+    [ -n "$_tbl" ] && [ -n "$_tun" ] || return 1
+    _d1=$(vpn6_table_route_get_dev "$_tbl" 2001:4860:4860::8888)
+    [ "$_d1" = "$_tun" ] && return 0
+    _d2=$(vpn6_table_route_get_dev "$_tbl" 2606:4700:4700::1111)
+    [ "$_d2" = "$_tun" ] && return 0
+    vpn6_table_has_tun_routes "$_tbl" "$_tun"
+}
+
+get_vpn6_table() {
+    _tun="$1"
+    _src_tbl="$2"
+    [ -n "$_tun" ] || return 1
+    if [ -n "$_src_tbl" ] && vpn6_table_usable "$_src_tbl" "$_tun"; then
+        echo "$_src_tbl"
+        return 0
+    fi
+    _eff=$(ip -6 route get 2001:4860:4860::8888 2>/dev/null | head -n 1)
+    _eff_dev=$(echo "$_eff" | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
+    _eff_tbl=$(echo "$_eff" | awk '{for(i=1;i<=NF;i++) if($i=="table") {print $(i+1); exit}}')
+    if [ "$_eff_dev" = "$_tun" ] && [ -n "$_eff_tbl" ] && vpn6_table_usable "$_eff_tbl" "$_tun"; then
+        echo "$_eff_tbl"
+        return 0
+    fi
+    for _tbl in $(ip -6 rule show 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lookup") print $(i+1)}' | sort -u); do
+        case "$_tbl" in local|default|unspec|253|255) continue ;; esac
+        if vpn6_table_usable "$_tbl" "$_tun"; then
+            echo "$_tbl"
+            return 0
+        fi
+    done
+    return 1
+}
+
+test_nat6_masquerade() {
+    [ "$HAS_IP6TABLES" -eq 1 ] || return 1
+    IPT6 -t nat -F _probe_nat6 2>/dev/null || true
+    IPT6 -t nat -X _probe_nat6 2>/dev/null || true
+    IPT6 -t nat -N _probe_nat6 2>/dev/null || return 1
+    IPT6 -t nat -A _probe_nat6 -j MASQUERADE 2>/dev/null
+    _res=$?
+    IPT6 -t nat -F _probe_nat6 2>/dev/null || true
+    IPT6 -t nat -X _probe_nat6 2>/dev/null || true
+    [ "$_res" -eq 0 ]
+}
+
+test_nat6_dnat() {
+    [ "$HAS_IP6TABLES" -eq 1 ] || return 1
+    IPT6 -t nat -F _probe_dnat6 2>/dev/null || true
+    IPT6 -t nat -X _probe_dnat6 2>/dev/null || true
+    IPT6 -t nat -N _probe_dnat6 2>/dev/null || return 1
+    IPT6 -t nat -A _probe_dnat6 -p udp --dport 53 -j DNAT --to-destination "[2606:4700:4700::1111]:53" 2>/dev/null
+    _res=$?
+    IPT6 -t nat -F _probe_dnat6 2>/dev/null || true
+    IPT6 -t nat -X _probe_dnat6 2>/dev/null || true
+    [ "$_res" -eq 0 ]
+}
+
+read_vpn_dns6_server() {
+    [ -r "$VPN_DNS6_SERVER_FILE" ] || return 1
+    _dns6=$(head -n 1 "$VPN_DNS6_SERVER_FILE" 2>/dev/null | tr -d '[:space:]')
+    case "$_dns6" in
+        *:*) echo "$_dns6"; return 0 ;;
+    esac
+    return 1
+}
+
 valid_ipv4_literal() {
     echo "$1" | awk -F. '
         BEGIN {bad=0}
@@ -596,6 +749,38 @@ read_vpn_dns_server() {
     _dns=$(head -n 1 "$VPN_DNS_SERVER_FILE" 2>/dev/null | tr -d '[:space:]')
     valid_ipv4_literal "$_dns" || return 1
     echo "$_dns"
+}
+
+cleanup_vpn6_tether_rules() {
+    del_jump IPT6 filter FORWARD     nfqttl_vpn6_fwd
+    del_jump IPT6 nat    POSTROUTING nfqttl_vpn6_nat
+    del_jump IPT6 nat    PREROUTING  nfqttl_vpn6_dns
+
+    drop_chain IPT6 filter nfqttl_vpn6_fwd
+    drop_chain IPT6 nat    nfqttl_vpn6_nat
+    drop_chain IPT6 nat    nfqttl_vpn6_dns
+
+    if [ -f "$VPN_RULES_FILE" ]; then
+        while IFS= read -r _cvtr6_line || [ -n "$_cvtr6_line" ]; do
+            [ -z "$_cvtr6_line" ] && continue
+            case "$_cvtr6_line" in
+                RULE6\|*)
+                    _cvtr_oldifs=$IFS; IFS='|'; set -- $_cvtr6_line; IFS=$_cvtr_oldifs
+                    _cvtr_pref="$2"; _cvtr_iif="$3"; _cvtr_tbl="$4"
+                    [ -n "$_cvtr_pref" ] && [ -n "$_cvtr_iif" ] && [ -n "$_cvtr_tbl" ] && \
+                        ip -6 rule del iif "$_cvtr_iif" lookup "$_cvtr_tbl" pref "$_cvtr_pref" 2>/dev/null || true
+                    ;;
+                ROUTE6\|*)
+                    _cvtr_oldifs=$IFS; IFS='|'; set -- $_cvtr6_line; IFS=$_cvtr_oldifs
+                    _cvtr_tbl="$2"; _cvtr_dev="$3"; _cvtr_dst="$4"
+                    if [ -n "$_cvtr_tbl" ] && [ -n "$_cvtr_dev" ] && [ "$_cvtr_dst" = "default" ]; then
+                        ip -6 route del default dev "$_cvtr_dev" table "$_cvtr_tbl" 2>/dev/null || true
+                    fi
+                    ;;
+            esac
+        done < "$VPN_RULES_FILE"
+    fi
+    ip -6 route flush cache 2>/dev/null || true
 }
 
 cleanup_vpn_tether_rules() {
@@ -618,6 +803,19 @@ cleanup_vpn_tether_rules() {
                         ip route del default dev "$_cvtr_dev" table "$_cvtr_tbl" 2>/dev/null || true
                     fi
                     ;;
+                RULE6\|*)
+                    _cvtr_oldifs=$IFS; IFS='|'; set -- $_cvtr_line; IFS=$_cvtr_oldifs
+                    _cvtr_pref="$2"; _cvtr_iif="$3"; _cvtr_tbl="$4"
+                    [ -n "$_cvtr_pref" ] && [ -n "$_cvtr_iif" ] && [ -n "$_cvtr_tbl" ] && \
+                        ip -6 rule del iif "$_cvtr_iif" lookup "$_cvtr_tbl" pref "$_cvtr_pref" 2>/dev/null || true
+                    ;;
+                ROUTE6\|*)
+                    _cvtr_oldifs=$IFS; IFS='|'; set -- $_cvtr_line; IFS=$_cvtr_oldifs
+                    _cvtr_tbl="$2"; _cvtr_dev="$3"; _cvtr_dst="$4"
+                    if [ -n "$_cvtr_tbl" ] && [ -n "$_cvtr_dev" ] && [ "$_cvtr_dst" = "default" ]; then
+                        ip -6 route del default dev "$_cvtr_dev" table "$_cvtr_tbl" 2>/dev/null || true
+                    fi
+                    ;;
                 iif\ *\ lookup\ *\ pref\ *)
                     set -- $_cvtr_line
                     if [ "$1" = "iif" ] && [ "$3" = "lookup" ] && [ "$5" = "pref" ]; then
@@ -634,13 +832,18 @@ cleanup_vpn_tether_rules() {
     del_jump IPT4 nat    POSTROUTING nfqttl_vpn_nat
     del_jump IPT4 nat    PREROUTING  nfqttl_vpn_dns
     del_jump IPT6 filter FORWARD     nfqttl_vpn6_fwd
+    del_jump IPT6 nat    POSTROUTING nfqttl_vpn6_nat
+    del_jump IPT6 nat    PREROUTING  nfqttl_vpn6_dns
 
     drop_chain IPT4 filter nfqttl_vpn_fwd
     drop_chain IPT4 nat    nfqttl_vpn_nat
     drop_chain IPT4 nat    nfqttl_vpn_dns
     drop_chain IPT6 filter nfqttl_vpn6_fwd
+    drop_chain IPT6 nat    nfqttl_vpn6_nat
+    drop_chain IPT6 nat    nfqttl_vpn6_dns
 
     ip route flush cache 2>/dev/null || true
+    ip -6 route flush cache 2>/dev/null || true
     rm -f "$VPN_STATUS_FILE" 2>/dev/null || true
 }
 
@@ -660,7 +863,6 @@ vpn_state_healthy() {
 
     IPT4 -t filter -C FORWARD -j nfqttl_vpn_fwd || return 1
     IPT4 -t nat -C POSTROUTING -j nfqttl_vpn_nat || return 1
-    [ "$HAS_IP6TABLES" -eq 0 ] || IPT6 -t filter -C FORWARD -j nfqttl_vpn6_fwd || return 1
 
     _vsh_dns=$(read_vpn_dns_server 2>/dev/null)
     if [ -n "$_vsh_dns" ]; then
@@ -676,6 +878,119 @@ vpn_state_healthy() {
         IPT4 -t filter -C nfqttl_vpn_fwd -i "$_vsh_tif" -o "$_vsh_tun_dev" -j ACCEPT || return 1
         IPT4 -t filter -C nfqttl_vpn_fwd -i "$_vsh_tun_dev" -o "$_vsh_tif" -m state --state RELATED,ESTABLISHED -j ACCEPT || return 1
     done
+
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        IPT6 -t filter -C FORWARD -j nfqttl_vpn6_fwd || return 1
+        _vsh_mode6=$(owned_vpn6_mode)
+        if [ "$_vsh_mode6" = "tunnel" ]; then
+            _vsh_owned_tbl6=$(owned_vpn6_route_table)
+            [ -n "$_vsh_owned_tbl6" ] || return 1
+            [ "$(vpn6_table_route_get_dev "$_vsh_owned_tbl6" 2001:4860:4860::8888)" = "$_vsh_tun_dev" ] || return 1
+            IPT6 -t nat -C POSTROUTING -j nfqttl_vpn6_nat || return 1
+            while IFS='|' read -r _vsh_kind _vsh_pref _vsh_iif _vsh_tbl || [ -n "$_vsh_kind$_vsh_pref$_vsh_iif$_vsh_tbl" ]; do
+                [ "$_vsh_kind" = "RULE6" ] || continue
+                vpn6_pref_iif_table_present "$_vsh_pref" "$_vsh_iif" "$_vsh_tbl" || return 1
+            done < "$VPN_RULES_FILE"
+            for _vsh_tif in $_vsh_tether_devs; do
+                IPT6 -t filter -C nfqttl_vpn6_fwd -i "$_vsh_tif" -o "$_vsh_tun_dev" -j ACCEPT || return 1
+                IPT6 -t filter -C nfqttl_vpn6_fwd -i "$_vsh_tun_dev" -o "$_vsh_tif" -m state --state RELATED,ESTABLISHED -j ACCEPT || return 1
+            done
+        else
+            for _vsh_tif in $_vsh_tether_devs; do
+                IPT6 -t filter -C nfqttl_vpn6_fwd -i "$_vsh_tif" -j DROP || return 1
+            done
+        fi
+    fi
+    return 0
+}
+
+apply_vpn6_drop_fallback() {
+    _av6df_devs="$1"
+    cleanup_vpn6_tether_rules
+    if [ "$HAS_IP6TABLES" -eq 1 ]; then
+        IPT6 -N nfqttl_vpn6_fwd || return 1
+        IPT6 -F nfqttl_vpn6_fwd || return 1
+        IPT6 -I FORWARD 1 -j nfqttl_vpn6_fwd || return 1
+        for _avtr_tif in $_av6df_devs; do
+            IPT6 -A nfqttl_vpn6_fwd -i "$_avtr_tif" -j DROP || return 1
+            IPT6 -A nfqttl_vpn6_fwd -o "$_avtr_tif" -j DROP || return 1
+        done
+    fi
+    echo "MODE6|drop" >> "$VPN_RULES_FILE"
+    return 0
+}
+
+apply_vpn6_tunnel_rules() {
+    _av6t_tun="$1"
+    _av6t_src_tbl="$2"
+    _av6t_devs="$3"
+
+    [ "$HAS_IP6TABLES" -eq 1 ] && [ "$NO6" -eq 0 ] || return 1
+    [ -n "$(get_iface_v6_cidrs "$_av6t_tun")" ] || return 1
+    _av6t_src_tbl6=$(get_vpn6_table "$_av6t_tun" "$_av6t_src_tbl") || return 1
+    test_nat6_masquerade || return 1
+
+    # Проверяем, есть ли у всех активных downstream IPv6-подсеть для NAT6
+    _av6t_has_clients=0
+    for _av6t_tif in $_av6t_devs; do
+        if [ -n "$(get_iface_v6_cidrs "$_av6t_tif")" ]; then
+            _av6t_has_clients=1
+        fi
+    done
+    [ "$_av6t_has_clients" -eq 1 ] || return 1
+
+    _av6t_owned_tbl=$(alloc_vpn_route_table) || return 1
+    if ! ip -6 route add default dev "$_av6t_tun" table "$_av6t_owned_tbl" 2>/dev/null; then
+        return 1
+    fi
+    echo "ROUTE6|$_av6t_owned_tbl|$_av6t_tun|default" >> "$VPN_RULES_FILE"
+    if [ "$(vpn6_table_route_get_dev "$_av6t_owned_tbl" 2001:4860:4860::8888)" != "$_av6t_tun" ]; then
+        return 1
+    fi
+
+    for _av6t_tif in $_av6t_devs; do
+        _av6t_pref=$(alloc_vpn_pref) || return 1
+        if ip -6 rule add iif "$_av6t_tif" lookup "$_av6t_owned_tbl" pref "$_av6t_pref" 2>/dev/null; then
+            echo "RULE6|$_av6t_pref|$_av6t_tif|$_av6t_owned_tbl" >> "$VPN_RULES_FILE"
+        else
+            return 1
+        fi
+    done
+
+    IPT6 -N nfqttl_vpn6_fwd || return 1
+    IPT6 -F nfqttl_vpn6_fwd || return 1
+    IPT6 -I FORWARD 1 -j nfqttl_vpn6_fwd || return 1
+    IPT6 -A nfqttl_vpn6_fwd -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu || true
+    for _av6t_tif in $_av6t_devs; do
+        IPT6 -A nfqttl_vpn6_fwd -i "$_av6t_tif" -o "$_av6t_tun" -j ACCEPT || return 1
+        IPT6 -A nfqttl_vpn6_fwd -i "$_av6t_tun" -o "$_av6t_tif" -m state --state RELATED,ESTABLISHED -j ACCEPT || return 1
+    done
+
+    IPT6 -t nat -N nfqttl_vpn6_nat || return 1
+    IPT6 -t nat -F nfqttl_vpn6_nat || return 1
+    IPT6 -t nat -I POSTROUTING 1 -j nfqttl_vpn6_nat || return 1
+    _av6t_nat_added=0
+    for _av6t_tif in $_av6t_devs; do
+        for _av6t_src in $(get_iface_v6_cidrs "$_av6t_tif"); do
+            IPT6 -t nat -A nfqttl_vpn6_nat -s "$_av6t_src" -o "$_av6t_tun" -j MASQUERADE || return 1
+            _av6t_nat_added=1
+        done
+    done
+    [ "$_av6t_nat_added" -eq 1 ] || return 1
+
+    if test_nat6_dnat; then
+        _av6t_dns=$(read_vpn_dns6_server 2>/dev/null)
+        [ -n "$_av6t_dns" ] || _av6t_dns="2606:4700:4700::1111"
+        if IPT6 -t nat -N nfqttl_vpn6_dns && IPT6 -t nat -F nfqttl_vpn6_dns && IPT6 -t nat -I PREROUTING 1 -j nfqttl_vpn6_dns; then
+            for _av6t_tif in $_av6t_devs; do
+                IPT6 -t nat -A nfqttl_vpn6_dns -i "$_av6t_tif" -p udp --dport 53 -j DNAT --to-destination "[$_av6t_dns]:53" || true
+                IPT6 -t nat -A nfqttl_vpn6_dns -i "$_av6t_tif" -p tcp --dport 53 -j DNAT --to-destination "[$_av6t_dns]:53" || true
+            done
+        fi
+    fi
+
+    echo "MODE6|tunnel|$_av6t_tun|$_av6t_src_tbl6" >> "$VPN_RULES_FILE"
+    ip -6 route flush cache 2>/dev/null || true
     return 0
 }
 
@@ -790,15 +1105,16 @@ apply_vpn_tether_rules() {
         done
     fi
 
-    # 6. IPv6 в Auto VPN изолирован в собственной цепочке.
+    # 6. IPv6 в Auto VPN: полноценный IPv6 NAT+routing, если туннель и ядро поддерживают,
+    # иначе безопасная fail-closed изоляция DROP, чтобы IPv6 не утекал мимо VPN.
+    _avtr_v6_mode="off"
     if [ "$HAS_IP6TABLES" -eq 1 ]; then
-        IPT6 -N nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
-        IPT6 -F nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
-        IPT6 -I FORWARD 1 -j nfqttl_vpn6_fwd || { cleanup_vpn_tether_rules; return 1; }
-        for _avtr_tif in $_avtr_tether_devs; do
-            IPT6 -A nfqttl_vpn6_fwd -i "$_avtr_tif" -j DROP || { cleanup_vpn_tether_rules; return 1; }
-            IPT6 -A nfqttl_vpn6_fwd -o "$_avtr_tif" -j DROP || { cleanup_vpn_tether_rules; return 1; }
-        done
+        if apply_vpn6_tunnel_rules "$_avtr_tun_dev" "$_avtr_source_tbl" "$_avtr_tether_devs"; then
+            _avtr_v6_mode="tunnel"
+        else
+            apply_vpn6_drop_fallback "$_avtr_tether_devs" || { cleanup_vpn_tether_rules; return 1; }
+            _avtr_v6_mode="drop"
+        fi
     fi
 
     ip route flush cache 2>/dev/null || true
@@ -809,11 +1125,11 @@ apply_vpn_tether_rules() {
         return 1
     fi
 
-    echo "VPN: $_avtr_tun_dev -> $(echo $_avtr_tether_devs | tr ' ' '/') [src_tbl:$_avtr_source_tbl tether_tbl:$_avtr_owned_tbl]" > "$VPN_STATUS_FILE" 2>/dev/null || {
+    echo "VPN: $_avtr_tun_dev -> $(echo $_avtr_tether_devs | tr ' ' '/') [src_tbl:$_avtr_source_tbl tether_tbl:$_avtr_owned_tbl v6:$_avtr_v6_mode]" > "$VPN_STATUS_FILE" 2>/dev/null || {
         cleanup_vpn_tether_rules
         return 1
     }
-    wd_log "Auto VPN Tethering активирован: $_avtr_tun_dev (source table: $_avtr_source_tbl, tether table: $_avtr_owned_tbl) -> [$_avtr_tether_devs]"
+    wd_log "Auto VPN Tethering активирован: $_avtr_tun_dev (src_tbl: $_avtr_source_tbl, tether_tbl: $_avtr_owned_tbl, v6: $_avtr_v6_mode) -> [$_avtr_tether_devs]"
     return 0
 }
 
@@ -838,8 +1154,8 @@ ensure_nfqttl_running() {
         fi
 
         [ "$_attempt" -gt 1 ] && sleep 1
-        echo "===== $(date '+%Y-%m-%d %H:%M:%S') ensure start #$_attempt =====" >> "$NFQTTL_DAEMON_LOG"
-        "$MODDIR/nfqttl" -d >> "$NFQTTL_DAEMON_LOG" 2>&1
+        echo "===== $(date '+%Y-%m-%d %H:%M:%S') ensure start #$_attempt ($NFQ_DAEMON_ARGS) =====" >> "$NFQTTL_DAEMON_LOG"
+        "$MODDIR/nfqttl" $NFQ_DAEMON_ARGS >> "$NFQTTL_DAEMON_LOG" 2>&1
 
         _w=0
         while [ "$_w" -lt 5 ]; do
@@ -858,7 +1174,10 @@ ensure_nfqttl_running() {
 }
 
 kill_offload() {
-    [ -f "$MODDIR/keep_offload" ] && return 0
+    if [ "$KEEP_OFFLOAD" -eq 1 ]; then
+        OFFLOAD_MODE="kept"
+        return 0
+    fi
     device_config put connectivity override_tether_enable_bpf_offload false 2>/dev/null || true
     settings put global tether_offload_disabled 1 2>/dev/null || true
     setprop persist.sys.tether.offload.enable false 2>/dev/null || true
@@ -870,6 +1189,16 @@ kill_offload() {
     fi
     if [ "$(getprop persist.vendor.data.qti.offload.enable 2>/dev/null)" = "false" ]; then
         setprop persist.vendor.data.qti.offload.enable true 2>/dev/null || true
+    fi
+
+    _cur_tether_off=$(settings get global tether_offload_disabled 2>/dev/null | tr -d '\r\n')
+    _cur_bpf_off=$(device_config get connectivity override_tether_enable_bpf_offload 2>/dev/null | tr -d '\r\n')
+    _cur_prop_off=$(getprop persist.sys.tether.offload.enable 2>/dev/null | tr -d '\r\n')
+    if [ "$_cur_tether_off" != "1" ] || [ "$_cur_bpf_off" = "true" ] || [ "$_cur_prop_off" = "true" ]; then
+        OFFLOAD_MODE="partial"
+        wd_log "ПРЕДУПРЕЖДЕНИЕ: offload отключён не полностью (tether_offload_disabled=$_cur_tether_off bpf=$_cur_bpf_off prop=$_cur_prop_off)"
+    else
+        OFFLOAD_MODE="disabled"
     fi
 }
 kill_offload
@@ -940,41 +1269,49 @@ refresh_cell_ifs
 # ============================================================================
 
 test_native_ttl4() {
+    IPT4 -t mangle -F _probe_ttl 2>/dev/null || true
+    IPT4 -t mangle -X _probe_ttl 2>/dev/null || true
     IPT4 -t mangle -N _probe_ttl 2>/dev/null || return 1
     IPT4 -t mangle -A _probe_ttl -j TTL --ttl-set $TTL_VALUE 2>/dev/null
     _res=$?
-    IPT4 -t mangle -F _probe_ttl 2>/dev/null
-    IPT4 -t mangle -X _probe_ttl 2>/dev/null
+    IPT4 -t mangle -F _probe_ttl 2>/dev/null || true
+    IPT4 -t mangle -X _probe_ttl 2>/dev/null || true
     [ "$_res" -eq 0 ] && return 0
     return 1
 }
 
 test_native_hl6() {
+    IPT6 -t mangle -F _probe_hl 2>/dev/null || true
+    IPT6 -t mangle -X _probe_hl 2>/dev/null || true
     IPT6 -t mangle -N _probe_hl 2>/dev/null || return 1
     IPT6 -t mangle -A _probe_hl -j HL --hl-set $TTL_VALUE 2>/dev/null
     _res=$?
-    IPT6 -t mangle -F _probe_hl 2>/dev/null
-    IPT6 -t mangle -X _probe_hl 2>/dev/null
+    IPT6 -t mangle -F _probe_hl 2>/dev/null || true
+    IPT6 -t mangle -X _probe_hl 2>/dev/null || true
     [ "$_res" -eq 0 ] && return 0
     return 1
 }
 
 test_str4() {
+    IPT4 -t mangle -F _probe_str 2>/dev/null || true
+    IPT4 -t mangle -X _probe_str 2>/dev/null || true
     IPT4 -t mangle -N _probe_str 2>/dev/null || return 1
     IPT4 -t mangle -A _probe_str -m string --string "test" --algo bm -j ACCEPT 2>/dev/null
     _res=$?
-    IPT4 -t mangle -F _probe_str 2>/dev/null
-    IPT4 -t mangle -X _probe_str 2>/dev/null
+    IPT4 -t mangle -F _probe_str 2>/dev/null || true
+    IPT4 -t mangle -X _probe_str 2>/dev/null || true
     [ "$_res" -eq 0 ] && return 0
     return 1
 }
 
 test_str6() {
+    IPT6 -t mangle -F _probe_str 2>/dev/null || true
+    IPT6 -t mangle -X _probe_str 2>/dev/null || true
     IPT6 -t mangle -N _probe_str 2>/dev/null || return 1
     IPT6 -t mangle -A _probe_str -m string --string "test" --algo bm -j ACCEPT 2>/dev/null
     _res=$?
-    IPT6 -t mangle -F _probe_str 2>/dev/null
-    IPT6 -t mangle -X _probe_str 2>/dev/null
+    IPT6 -t mangle -F _probe_str 2>/dev/null || true
+    IPT6 -t mangle -X _probe_str 2>/dev/null || true
     [ "$_res" -eq 0 ] && return 0
     return 1
 }
@@ -983,10 +1320,10 @@ test_nfqueue4_rule() {
     IPT4 -t mangle -F _probe_nfq 2>/dev/null || true
     IPT4 -t mangle -X _probe_nfq 2>/dev/null || true
     IPT4 -t mangle -N _probe_nfq 2>/dev/null || return 1
-    IPT4 -t mangle -A _probe_nfq -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass 2>/dev/null
+    IPT4 -t mangle -A _probe_nfq -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG 2>/dev/null
     _res=$?
-    IPT4 -t mangle -F _probe_nfq 2>/dev/null
-    IPT4 -t mangle -X _probe_nfq 2>/dev/null
+    IPT4 -t mangle -F _probe_nfq 2>/dev/null || true
+    IPT4 -t mangle -X _probe_nfq 2>/dev/null || true
     [ "$_res" -eq 0 ]
 }
 
@@ -994,10 +1331,10 @@ test_nfqueue6_rule() {
     IPT6 -t mangle -F _probe_nfq 2>/dev/null || true
     IPT6 -t mangle -X _probe_nfq 2>/dev/null || true
     IPT6 -t mangle -N _probe_nfq 2>/dev/null || return 1
-    IPT6 -t mangle -A _probe_nfq -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass 2>/dev/null
+    IPT6 -t mangle -A _probe_nfq -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG 2>/dev/null
     _res=$?
-    IPT6 -t mangle -F _probe_nfq 2>/dev/null
-    IPT6 -t mangle -X _probe_nfq 2>/dev/null
+    IPT6 -t mangle -F _probe_nfq 2>/dev/null || true
+    IPT6 -t mangle -X _probe_nfq 2>/dev/null || true
     [ "$_res" -eq 0 ]
 }
 
@@ -1048,7 +1385,7 @@ populate_ingress_rules() {
         INGRESS4_MODE="native"
     elif [ -f "$MODDIR/ingressfix" ] && [ "$HAS_NFQ4_RULE" -eq 1 ]; then
         for _c in $CELL_IFS; do
-            IPT4 -t mangle -A nfqttlp -i "$_c" -m ttl --ttl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+            IPT4 -t mangle -A nfqttlp -i "$_c" -m ttl --ttl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG
         done
         INGRESS4_MODE="nfqueue"
     fi
@@ -1060,7 +1397,7 @@ populate_ingress_rules() {
         INGRESS6_MODE="native"
     elif [ -f "$MODDIR/ingressfix" ] && [ "$HAS_NFQ6_RULE" -eq 1 ]; then
         for _c in $CELL_IFS; do
-            IPT6 -t mangle -A nfqttlp -i "$_c" -m hl --hl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+            IPT6 -t mangle -A nfqttlp -i "$_c" -m hl --hl-lt 3 -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG
         done
         INGRESS6_MODE="nfqueue"
     fi
@@ -1242,12 +1579,12 @@ done
 apply_nfq_rules() {
     for _c in $CELL_IFS; do
         if [ "$HAS_TTL4" -eq 0 ] && [ "$HAS_NFQ4_RULE" -eq 1 ]; then
-            IPT4 -t mangle -C nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass 2>/dev/null || \
-            IPT4 -t mangle -A nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+            IPT4 -t mangle -C nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG 2>/dev/null || \
+            IPT4 -t mangle -A nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG
         fi
         if [ "$HAS_HL6" -eq 0 ] && [ "$HAS_NFQ6_RULE" -eq 1 ]; then
-            IPT6 -t mangle -C nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass 2>/dev/null || \
-            IPT6 -t mangle -A nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+            IPT6 -t mangle -C nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG 2>/dev/null || \
+            IPT6 -t mangle -A nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG
         fi
     done
 }
@@ -1259,13 +1596,13 @@ populate_nfqttlq() {
         if [ "$HAS_TTL4" -eq 1 ]; then
             IPT4 -t mangle -A nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j TTL --ttl-set $TTL_VALUE
         elif [ "$HAS_NFQ4_RULE" -eq 1 ]; then
-            IPT4 -t mangle -A nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+            IPT4 -t mangle -A nfqttlq -o "$_c" -m ttl ! --ttl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG
         fi
 
         if [ "$HAS_HL6" -eq 1 ]; then
             IPT6 -t mangle -A nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j HL --hl-set $TTL_VALUE
         elif [ "$HAS_NFQ6_RULE" -eq 1 ]; then
-            IPT6 -t mangle -A nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM --queue-bypass
+            IPT6 -t mangle -A nfqttlq -o "$_c" -m hl ! --hl-eq $TTL_VALUE -j NFQUEUE --queue-num $QUEUE_NUM $NFQ_BYPASS_ARG
         fi
     done
 }
@@ -1418,7 +1755,7 @@ verify_and_fallback_engine() {
 
 verify_and_fallback_engine
 
-wd_log "старт $VERSION: native_ttl4=$HAS_TTL4 native_hl6=$HAS_HL6 nfqueue=$USE_NFQ ingress=$INGRESS_MODE upstreams='$UPSTREAMS'"
+wd_log "старт $VERSION: native_ttl4=$HAS_TTL4 native_hl6=$HAS_HL6 nfqueue=$USE_NFQ strict_nfq=$STRICT_NFQ ingress=$INGRESS_MODE offload=$OFFLOAD_MODE flags(no6=$NO6,noquic=$NOQUIC,keep_offload=$KEEP_OFFLOAD,ingressfix=$INGRESS_FIX_FLAG,dns_redirect=$DNS_REDIRECT_FLAG) upstreams='$UPSTREAMS'"
 
 WD_MAX_RESTARTS=50
 
@@ -1433,6 +1770,11 @@ watchdog() {
     LAST_BASE_TETHER_DEVS="$ACTIVE_BASE_CLIENTS"
     _ruleset_tick=0
     _ruleset_fail_count=0
+    _queue_drop_streak=0
+    _last_v4_pkts=0
+    _last_v6_pkts=0
+    _last_nfq_q_pkts=0
+    _stall_streak=0
 
     while true; do
         # 1. Единичная проверка активных downstream-интерфейсов
@@ -1549,6 +1891,36 @@ watchdog() {
             else
                 _ruleset_fail_count=0
             fi
+
+            # 4.2 Контроль реального прохождения пакетов при активной раздаче
+            if [ "$_tether" -eq 0 ]; then
+                _v4_p=$(( $(get_chain_pkts IPT4 mangle nfqttlo) + $(get_chain_pkts IPT4 mangle nfqttlq) ))
+                _v6_p=0
+                [ "$HAS_IP6TABLES" -eq 1 ] && _v6_p=$(( $(get_chain_pkts IPT6 mangle nfqttlo) + $(get_chain_pkts IPT6 mangle nfqttlq) ))
+                if [ "$DEBUG_MODE" -eq 1 ] && { [ "$_v4_p" -ne "$_last_v4_pkts" ] || [ "$_v6_p" -ne "$_last_v6_pkts" ]; }; then
+                    wd_log "traffic counters: v4_mangle_pkts=$_v4_p v6_mangle_pkts=$_v6_p nfq_total=$QUEUE_TOTAL"
+                fi
+                _last_v4_pkts=$_v4_p
+                _last_v6_pkts=$_v6_p
+
+                if [ "$USE_NFQ" -eq 1 ] && nfqueue_bound; then
+                    _nfq_rule_pkts=0
+                    [ "$HAS_TTL4" -eq 0 ] && _nfq_rule_pkts=$(( _nfq_rule_pkts + $(get_chain_pkts IPT4 mangle nfqttlq) ))
+                    [ "$HAS_IP6TABLES" -eq 1 ] && [ "$HAS_HL6" -eq 0 ] && _nfq_rule_pkts=$(( _nfq_rule_pkts + $(get_chain_pkts IPT6 mangle nfqttlq) ))
+                    if [ "$_nfq_rule_pkts" -gt "$_last_nfq_q_pkts" ] && [ "$QUEUE_TOTAL" -eq "$LAST_QUEUE_TOTAL" ]; then
+                        _stall_streak=$((_stall_streak + 1))
+                        if [ "$_stall_streak" -ge 2 ]; then
+                            wd_log "ВНИМАНИЕ: пакеты уходят в NFQUEUE ($_last_nfq_q_pkts->$_nfq_rule_pkts), но queue_total=$QUEUE_TOTAL не растёт — перезапуск демона"
+                            _stall_streak=0
+                            kill_nfqttl
+                        fi
+                    else
+                        _stall_streak=0
+                    fi
+                    _last_nfq_q_pkts=$_nfq_rule_pkts
+                    LAST_QUEUE_TOTAL=$QUEUE_TOTAL
+                fi
+            fi
         fi
 
         # 5. Мониторинг демона NFQUEUE (если используется)
@@ -1560,8 +1932,39 @@ watchdog() {
                     restarts=0
                     stable=0
                 fi
-                if [ "$QUEUE_DROPPED" != "$LAST_QUEUE_DROPPED" ] || [ "$USER_DROPPED" != "$LAST_USER_DROPPED" ]; then
-                    wd_log "счётчики потерь NFQUEUE изменились: queue_dropped=$QUEUE_DROPPED user_dropped=$USER_DROPPED"
+                if [ "$QUEUE_DROPPED" -gt "$LAST_QUEUE_DROPPED" ] || [ "$USER_DROPPED" -gt "$LAST_USER_DROPPED" ]; then
+                    _queue_drop_streak=$((_queue_drop_streak + 1))
+                    wd_log "потери NFQUEUE выросли: qdrop=$LAST_QUEUE_DROPPED->$QUEUE_DROPPED udrop=$LAST_USER_DROPPED->$USER_DROPPED total=$QUEUE_TOTAL streak=$_queue_drop_streak"
+                    LAST_QUEUE_DROPPED=$QUEUE_DROPPED
+                    LAST_USER_DROPPED=$USER_DROPPED
+                    if [ "$_queue_drop_streak" -ge 3 ]; then
+                        wd_log "CRITICAL: устойчивый рост потерь NFQUEUE ($QUEUE_DROPPED/$USER_DROPPED) — принудительное восстановление демона"
+                        _queue_drop_streak=0
+                        kill_nfqttl
+                        _w=0
+                        while nfqttl_alive && [ "$_w" -lt 5 ]; do
+                            sleep 1
+                            _w=$((_w + 1))
+                        done
+                        echo "===== $(date '+%Y-%m-%d %H:%M:%S') drop-recovery restart ($NFQ_DAEMON_ARGS) =====" >> "$NFQTTL_DAEMON_LOG"
+                        "$MODDIR/nfqttl" $NFQ_DAEMON_ARGS >> "$NFQTTL_DAEMON_LOG" 2>&1
+                        _w=0
+                        while [ "$_w" -lt 5 ]; do
+                            if nfqttl_alive && nfqueue_bound; then
+                                apply_nfq_rules
+                                requeue_tail
+                                LAST_QUEUE_DROPPED=$QUEUE_DROPPED
+                                LAST_USER_DROPPED=$USER_DROPPED
+                                LAST_QUEUE_TOTAL=$QUEUE_TOTAL
+                                wd_log "NFQUEUE восстановлена после потерь (total=$QUEUE_TOTAL)"
+                                break
+                            fi
+                            sleep 1
+                            _w=$((_w + 1))
+                        done
+                    fi
+                else
+                    _queue_drop_streak=0
                     LAST_QUEUE_DROPPED=$QUEUE_DROPPED
                     LAST_USER_DROPPED=$USER_DROPPED
                 fi
@@ -1574,6 +1977,7 @@ watchdog() {
             else
                 restarts=$((restarts + 1))
                 stable=0
+                _queue_drop_streak=0
                 wd_log "очередь $QUEUE_NUM не подтверждена — перезапуск #$restarts"
                 kill_nfqttl
                 _w=0
@@ -1581,13 +1985,16 @@ watchdog() {
                     sleep 1
                     _w=$((_w + 1))
                 done
-                echo "===== $(date '+%Y-%m-%d %H:%M:%S') watchdog restart #$restarts =====" >> "$NFQTTL_DAEMON_LOG"
-                "$MODDIR/nfqttl" -d >> "$NFQTTL_DAEMON_LOG" 2>&1
+                echo "===== $(date '+%Y-%m-%d %H:%M:%S') watchdog restart #$restarts ($NFQ_DAEMON_ARGS) =====" >> "$NFQTTL_DAEMON_LOG"
+                "$MODDIR/nfqttl" $NFQ_DAEMON_ARGS >> "$NFQTTL_DAEMON_LOG" 2>&1
                 _w=0
                 while [ "$_w" -lt 5 ]; do
                     if nfqttl_alive && nfqueue_bound; then
                         apply_nfq_rules
                         requeue_tail
+                        LAST_QUEUE_DROPPED=$QUEUE_DROPPED
+                        LAST_USER_DROPPED=$USER_DROPPED
+                        LAST_QUEUE_TOTAL=$QUEUE_TOTAL
                         wd_log "очередь $QUEUE_NUM восстановлена и правила активированы"
                         break
                     fi

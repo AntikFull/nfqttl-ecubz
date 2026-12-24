@@ -125,6 +125,19 @@ if [ -f "$VPN_RULES" ]; then
                     ip route del default dev "$_dev" table "$_tbl" 2>/dev/null || true
                 fi
                 ;;
+            RULE6\|*)
+                _oldifs=$IFS; IFS='|'; set -- $_line; IFS=$_oldifs
+                _pref="$2"; _iif="$3"; _tbl="$4"
+                [ -n "$_pref" ] && [ -n "$_iif" ] && [ -n "$_tbl" ] && \
+                    ip -6 rule del iif "$_iif" lookup "$_tbl" pref "$_pref" 2>/dev/null || true
+                ;;
+            ROUTE6\|*)
+                _oldifs=$IFS; IFS='|'; set -- $_line; IFS=$_oldifs
+                _tbl="$2"; _dev="$3"; _dst="$4"
+                if [ -n "$_tbl" ] && [ -n "$_dev" ] && [ "$_dst" = "default" ]; then
+                    ip -6 route del default dev "$_dev" table "$_tbl" 2>/dev/null || true
+                fi
+                ;;
             iif\ *\ lookup\ *\ pref\ *)
                 set -- $_line
                 if [ "$1" = "iif" ] && [ "$3" = "lookup" ] && [ "$5" = "pref" ]; then
@@ -141,13 +154,18 @@ del_jump IPT4 filter FORWARD     nfqttl_vpn_fwd
 del_jump IPT4 nat    POSTROUTING nfqttl_vpn_nat
 del_jump IPT4 nat    PREROUTING  nfqttl_vpn_dns
 del_jump IPT6 filter FORWARD     nfqttl_vpn6_fwd
+del_jump IPT6 nat    POSTROUTING nfqttl_vpn6_nat
+del_jump IPT6 nat    PREROUTING  nfqttl_vpn6_dns
 
 drop_chain IPT4 filter nfqttl_vpn_fwd
 drop_chain IPT4 nat    nfqttl_vpn_nat
 drop_chain IPT4 nat    nfqttl_vpn_dns
 drop_chain IPT6 filter nfqttl_vpn6_fwd
+drop_chain IPT6 nat    nfqttl_vpn6_nat
+drop_chain IPT6 nat    nfqttl_vpn6_dns
 
 ip route flush cache 2>/dev/null || true
+ip -6 route flush cache 2>/dev/null || true
 rm -f "$MODDIR/.vpn_tether_status" "$MODDIR/.vpn_tether_rules" 2>/dev/null || true
 
 # 3. Восстановление исходных настроек Android

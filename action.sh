@@ -70,8 +70,13 @@ else
 fi
 
 # 2. Проверка очереди NFQUEUE
-if queue_6464_bound; then
-    echo "[+] Очередь NFQUEUE (6464): АКТИВНА"
+_nfq_line=""
+if [ -r /proc/net/netfilter/nfnetlink_queue ]; then
+    _nfq_line=$(awk '$1 == "6464" {print; exit}' /proc/net/netfilter/nfnetlink_queue 2>/dev/null)
+fi
+if [ -n "$_nfq_line" ]; then
+    set -- $_nfq_line
+    echo "[+] Очередь NFQUEUE (6464): АКТИВНА (total=${3:-0}, qdrop=${6:-0}, udrop=${7:-0})"
 elif [ -r /proc/net/netfilter/nfnetlink_queue ]; then
     echo "[-] Очередь NFQUEUE (6464): Не привязана"
 else
@@ -87,7 +92,7 @@ else
     echo "[i] Режим раздачи: ПРЯМОЙ / СОТОВЫЙ (Direct Hotspot)"
 fi
 
-# 2.2 Проверка активного движка фиксации TTL
+# 2.2 Проверка активного движка фиксации TTL и счётчиков пакетов
 _v4_native=$(iptables -t mangle -S nfqttlo 2>/dev/null | grep -c "TTL --ttl-set")
 [ "$_v4_native" -eq 0 ] && _v4_native=$(iptables -t mangle -S nfqttlq 2>/dev/null | grep -c "TTL --ttl-set")
 _v6_native=$(ip6tables -t mangle -S nfqttlo 2>/dev/null | grep -c "HL --hl-set")
@@ -107,6 +112,23 @@ elif [ "$_nfq" -eq 1 ] && [ -n "$(nfqttl_pids)" ]; then
 else
     echo "[!] Движок TTL/HL: Ожидание/DEGRADED"
 fi
+
+_v4_pkts=$(iptables -t mangle -L nfqttlo -n -v -x 2>/dev/null | awk 'NR>2 && $1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}')
+_v4_q_pkts=$(iptables -t mangle -L nfqttlq -n -v -x 2>/dev/null | awk 'NR>2 && $1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}')
+_v6_pkts=$(ip6tables -t mangle -L nfqttlo -n -v -x 2>/dev/null | awk 'NR>2 && $1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}')
+_v6_q_pkts=$(ip6tables -t mangle -L nfqttlq -n -v -x 2>/dev/null | awk 'NR>2 && $1 ~ /^[0-9]+$/ {s+=$1} END {print s+0}')
+echo "[i] Пакеты mangle: v4(fwd=$_v4_pkts,post=$_v4_q_pkts) v6(fwd=$_v6_pkts,post=$_v6_q_pkts)"
+
+_tether_off=$(settings get global tether_offload_disabled 2>/dev/null | tr -d '\r\n')
+_bpf_off=$(device_config get connectivity override_tether_enable_bpf_offload 2>/dev/null | tr -d '\r\n')
+_prop_off=$(getprop persist.sys.tether.offload.enable 2>/dev/null | tr -d '\r\n')
+echo "[i] Offload: tether_disabled=${_tether_off:-?} bpf=${_bpf_off:-?} prop=${_prop_off:-?}"
+
+_active_flags=""
+for _f in strict_nfq ingressfix no6 noquic keep_offload dns_redirect; do
+    [ -f "$MODDIR/$_f" ] && _active_flags="$_active_flags $_f"
+done
+echo "[i] Флаги:${_active_flags:- нет}"
 
 # 3. Переключение режима отладки
 if [ -f "$MODDIR/debug" ] || [ -f "$MODDIR/DEBUG" ]; then
